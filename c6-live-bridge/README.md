@@ -597,11 +597,12 @@ the separate passive B1 firmware card updates B1.
 ## CCA node firmware (0.20.0)
 
 The **CCA node firmware** card updates the dedicated CCA C6 itself. It requires
-compatible gateway firmware and a one-time MAC-verified USB bootstrap of that
-C6 before updates can run over I²C. Save the expected CCA MAC
-`10:bd:a3:b1:5b:1c` in the CCA tab. Older firmware remains usable and shows the
-node updater as unavailable. The OTA and rollback path is prepared but has not
-yet been qualified on physical hardware.
+compatible gateway firmware and a one-time MAC-verified USB bootstrap of that C6
+before updates can run over I²C. Save the CCA board's MAC, as verified at the
+USB bootstrap, as the expected CCA MAC in the CCA tab; the node update is
+offered only when the gateway reports that same MAC. Older firmware remains
+usable and shows the node updater as unavailable. The OTA and rollback path is
+prepared but has not yet been qualified on physical hardware.
 
 Choose a signed CCA node `.bin` image, 8,192–1,048,576 bytes in 4,096-byte
 blocks, then select **Update CCA node firmware** once. The gateway stages the

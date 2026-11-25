@@ -31,7 +31,6 @@ MAX_FIRMWARE = 786_432
 MAX_ZIGBEE_FIRMWARE = 0x180000
 MAX_SIDECAR_FIRMWARE = 720_896
 MIN_SIDECAR_FIRMWARE = 8192
-SIDECAR_MAC = "10:bd:a3:b1:5b:f0"
 # Show sensors: one programming read per collector slot, each zone at most every two minutes.
 PROGRAM_SLOT_S, PROGRAM_REFRESH_S, PROGRAM_STALE_S, PROGRAM_TIMEOUT_S = 30, 120, 600, 20
 SNAPSHOT_STALE_S = 120
@@ -271,7 +270,8 @@ class SidecarMonitor:
         return (self.error is None and time.monotonic() - self.at <= 45
                 and (preflight or (not self.awaiting_status and not self.feed_paused))
                 and s.get("schema_version") == 1 and s.get("supported") is True and s.get("online") is True
-                and isinstance(s.get("mac"), str) and s["mac"].lower() == SIDECAR_MAC
+                and isinstance(s.get("mac"), str) and re.fullmatch(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}", s["mac"])
+                and s["mac"] != "00:00:00:00:00:00" and not int(s["mac"][:2], 16) & 1
                 and s.get("antenna") == "external" and s.get("pending_verify") is False
                 and type(s.get("boot_id")) is int and 0 <= s["boot_id"] <= 0x1fffffffffffff
                 and type(s.get("slot")) is int and s["slot"] in (0, 1)

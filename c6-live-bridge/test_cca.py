@@ -216,6 +216,19 @@ class ServiceTests(unittest.TestCase):
         with self.assertRaises(CcaError): self.service.node_update(image)  # Gateway is busy.
         self.assertEqual(self.gateway.node_posts, [image])
 
+    def test_node_update_follows_operator_expected_mac(self):
+        image = self.node_image(); other = "10:bd:a3:cd:09:54"
+        self.service.config["expected_mac"] = other
+        self.gateway.node = {"supported": True, "online": True, "busy": False, "retry_allowed": True,
+                             "mac": other, "phase": "idle", "boot_id": self.gateway.boot, "slot": 0}
+        self.gateway.mac = other; self.service._status()
+        self.assertTrue(self.service.node_update(image)["accepted"])
+        self.assertEqual(self.gateway.node_posts, [image])
+        for expected in ("", MAC):  # unset, or different from what the peer reports
+            self.service.config["expected_mac"] = expected; self.service._status()
+            with self.assertRaisesRegex(CcaError, "MAC"): self.service.node_update(image)
+        self.assertEqual(self.gateway.node_posts, [image])
+
     def test_node_update_lost_reply_requires_fresh_status(self):
         image = self.node_image(); self.node_ready(); self.gateway.fail_after = "node_update"
         with self.assertRaisesRegex(CcaError, "without retrying"): self.service.node_update(image)

@@ -16,7 +16,7 @@ var CCAUI = (() => {
   const addressFields = ['device_id', 'target_id', 'subnet'];
   const maxRows = 500;
   const pollTail = [0,0x21,0x0a,0,0xff,0xff,0xff,0xff,0xff,9,6,0,0,0xcc,0xcc,0xcc,0xcc];
-  const nodeMac = '10:bd:a3:b1:5b:1c', nodeMin = 8192, nodeMax = 1048576, hashPattern = /^[0-9a-f]{64}$/i;
+  const nodeMin = 8192, nodeMax = 1048576, hashPattern = /^[0-9a-f]{64}$/i;
   let capabilities = null, config = null, status = null, statusAt = 0, ota = null;
   let boot = null, cursor = 0, rows = [], keys = new Set(), stream = {}, lost = 0;
   let lastPoll = null, pollAnswers = new WeakMap();
@@ -60,9 +60,10 @@ var CCAUI = (() => {
   function nodeReady() {
     const wrapper = status || {}, s = wrapper.status || {}, peer = s.c6 || {}, u = s.node_update || {};
     const age = Number.isFinite(wrapper.status_age_s) ? wrapper.status_age_s + Math.max(0, Date.now() - statusAt) / 1000 : Infinity;
+    const want = String(config?.expected_mac || '').toLowerCase();
     return wrapper.error == null && age <= 15 && s.capabilities?.node_update === true && u.supported === true && u.online === true &&
-      String(config?.expected_mac || '').toLowerCase() === nodeMac && String(peer.mac || '').toLowerCase() === nodeMac &&
-      String(u.mac || '').toLowerCase() === nodeMac && u.busy === false && u.retry_allowed === true && !nodeBusy();
+      want !== '' && String(peer.mac || '').toLowerCase() === want &&
+      String(u.mac || '').toLowerCase() === want && u.busy === false && u.retry_allowed === true && !nodeBusy();
   }
   function updateCcaControls() {
     const busy = nodeBusy();
@@ -81,8 +82,9 @@ var CCAUI = (() => {
     note('node-progress', u.total > 0 ? `${display(phase)} · ${display(u.offset)} of ${display(u.total)} bytes` : supported ? display(phase) : '');
     byId('node-progress-bar').style.width = progress + '%';
     const age = Number.isFinite(status?.status_age_s) ? status.status_age_s + Math.max(0, Date.now() - statusAt) / 1000 : Infinity;
+    const want = String(config?.expected_mac || '').toLowerCase();
     const confirmed = status?.error == null && age <= 15 && supported && u.online === true && u.busy === false && !busy && u.phase === 'confirmed' &&
-      String(config?.expected_mac || '').toLowerCase() === nodeMac && String(u.mac || '').toLowerCase() === nodeMac &&
+      want !== '' && String(u.mac || '').toLowerCase() === want &&
       u.confirmed === true && u.pending_verify === false && u.local_ready === true && !u.error &&
       Number.isSafeInteger(u.boot_id) && u.boot_id > 0 && (u.slot === 0 || u.slot === 1) &&
       hashPattern.test(u.running_elf_sha256 || '') && String(u.running_elf_sha256).toLowerCase() === String(u.candidate_elf_sha256 || '').toLowerCase();

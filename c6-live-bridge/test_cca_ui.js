@@ -434,6 +434,22 @@ for (const change of [{mac:'aa:bb:cc:dd:ee:ff'},{online:false},{busy:null},{pend
   await ui.show(); assert.doesNotMatch(get('node-note').textContent,/hash matches/,'only the expected confirmed node can complete an update');
 }
 state.status = {...confirmedNode,status_age_s:16}; await ui.show(); assert.doesNotMatch(get('node-note').textContent,/hash matches/,'stale confirmation is not current evidence');
+// The node MAC is the operator's expected_mac, not a compiled-in board: any board the operator names may be updated.
+{
+  const other = '10:bd:a3:cd:09:54', keep = {...initialConfig};
+  const swapped = (update, peerMac=other) => { const r = nodeStatus(update); r.status = {...r.status, c6:{...r.status.c6,mac:peerMac}}; return r; };
+  t.setConfig({...keep,expected_mac:other}); t.setStatus(swapped({mac:other}));
+  assert.equal(t.nodeReady(),true,'expected_mac, peer and update status agreeing on another board offers the update');
+  assert.equal(get('node-upload').disabled,false);
+  state.status = swapped({phase:'confirmed',mac:other,boot_id:5,slot:1,confirmed:true,local_ready:true,running_elf_sha256:'b'.repeat(64),candidate_elf_sha256:'b'.repeat(64)});
+  await ui.show(); assert.match(get('node-note').textContent,/full running ELF hash matches/,'that board can complete an update');
+  t.setStatus(swapped({mac:other},'10:bd:a3:b1:5b:1c')); assert.equal(t.nodeReady(),false,'a peer MAC different from expected_mac is not offered');
+  t.setConfig({...keep,expected_mac:''}); t.setStatus(swapped({mac:other}));
+  assert.equal(t.nodeReady(),false,'with expected_mac empty the update is not offered'); assert.equal(get('node-upload').disabled,true);
+  state.status = swapped({phase:'confirmed',mac:other,boot_id:5,slot:1,confirmed:true,local_ready:true,running_elf_sha256:'b'.repeat(64),candidate_elf_sha256:'b'.repeat(64)});
+  await ui.show(); assert.doesNotMatch(get('node-note').textContent,/hash matches/,'with expected_mac empty nothing completes');
+  t.setConfig(keep);
+}
 
 state.status = nodeStatus({}); await ui.show(); failNode = true;
 nodeAfterPost = nodeStatus({busy:true,retry_allowed:false,phase:'receiving',offset:0,total:8192}, {node_upload:{in_flight:false,awaiting_status:true}});

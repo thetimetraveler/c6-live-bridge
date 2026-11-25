@@ -396,7 +396,7 @@ const mappingChecks=`
   if(refreshing)throw Error('initial refresh did not settle');
   {
     const monitor={age_s:0,delayed:false,upload_in_flight:false,awaiting_fresh_status:false,event_feed_paused:false};
-    const initial={schema_version:1,supported:true,online:true,mac:SIDECAR_MAC,antenna:'external',version:'v1',boot_id:12,slot:0,
+    const initial={schema_version:1,supported:true,online:true,mac:'10:bd:a3:b1:5b:f0',antenna:'external',version:'v1',boot_id:12,slot:0,
       elf_sha256:'a'.repeat(64),confirmed:true,pending_verify:false,monitoring:monitor,
       update:{state:'idle',busy:false,retry_allowed:true,offset:0,total:0,expected_elf_sha256:''}};
     sidecarStatusAt=Date.now();renderSidecar({schema_version:1,supported:false,gateway_unsupported:true,monitoring:monitor});
@@ -406,9 +406,10 @@ const mappingChecks=`
     await pickSidecar(img(SIDECAR_LIMIT+1,0xe9));if(!view('sidecar-upload').disabled)throw Error('oversized images must be refused');
     for(const size of [1,8191,8193]){await pickSidecar(img(size,0xe9));if(!view('sidecar-upload').disabled||!view('sidecar-file-note').textContent.includes('4,096-byte'))throw Error('undersized and unaligned images must be refused')}
     await pickSidecar(img(8192,0));if(!view('sidecar-upload').disabled||!view('sidecar-file-note').textContent.includes('0xE9'))throw Error('the ESP image header is required');
+    if(!sidecarReady({...initial,mac:'10:bd:a3:cd:09:54'}))throw Error('a different well-formed unicast board MAC is accepted');
     const file=img(8192,0xe9);await pickSidecar(file);if(view('sidecar-upload').disabled)throw Error('a valid image and ready external-antenna B1 enable update');
     if(!text(view('sidecar-facts')).includes('a'.repeat(64)))throw Error('the entire running ELF hash is displayed');
-    for(const unsafe of [{...initial,mac:'10:bd:a3:b2:17:80'},{...initial,antenna:'onboard'},
+    for(const unsafe of [{...initial,mac:'10:bd:a3:b1:5b'},{...initial,mac:'00:00:00:00:00:00'},{...initial,mac:'01:00:5e:00:00:01'},{...initial,mac:null},{...initial,antenna:'onboard'},
       {...initial,pending_verify:true},{...initial,boot_id:'12'},{...initial,monitoring:{...monitor,awaiting_fresh_status:true}},
       {...initial,monitoring:{...monitor,event_feed_paused:true}},
       {...initial,update:{...initial.update,busy:true}},{...initial,update:{...initial.update,retry_allowed:false}}])

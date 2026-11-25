@@ -15,7 +15,6 @@ from ccx_events import CcxFeed
 MAX_BODY = 110 * 1024
 MAX_NODE_IMAGE = 1024 * 1024
 MIN_NODE_IMAGE = 8192
-CCA_NODE_MAC = "10:bd:a3:b1:5b:1c"
 CHUNK = 40
 MAC = re.compile(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\Z")
 HEX = re.compile(r"(?:[0-9a-fA-F]{2})*\Z")
@@ -229,10 +228,10 @@ class CcaService:
                 peer = status.get("c6") or {}
                 update = status.get("node_update") or {}
                 caps = status.get("capabilities") or {}
-                if (self.config["expected_mac"] != CCA_NODE_MAC or not isinstance(peer, dict) or
-                        str(peer.get("mac", "")).lower() != CCA_NODE_MAC or not isinstance(update, dict) or
-                        str(update.get("mac", "")).lower() != CCA_NODE_MAC):
-                    raise CcaError("Expected and observed CCA node MAC must match the dedicated board", 409)
+                expected = self.config["expected_mac"]
+                if (not expected or not isinstance(peer, dict) or str(peer.get("mac", "")).lower() != expected or
+                        not isinstance(update, dict) or str(update.get("mac", "")).lower() != expected):
+                    raise CcaError("Expected and observed CCA node MAC must match", 409)
                 if (self.error is not None or self.status_at is None or time.monotonic() - self.status_at > 15 or
                         not isinstance(caps, dict) or caps.get("node_update") is not True or
                         update.get("supported") is not True or update.get("online") is not True or

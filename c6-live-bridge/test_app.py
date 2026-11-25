@@ -269,7 +269,7 @@ class AddonTests(unittest.TestCase):
 
     @staticmethod
     def sidecar_status(**changes):
-        status={"schema_version":1,"supported":True,"online":True,"mac":app.SIDECAR_MAC,"boot_id":7,"slot":0,
+        status={"schema_version":1,"supported":True,"online":True,"mac":"10:bd:a3:b1:5b:f0","boot_id":7,"slot":0,
                 "version":"test","elf_sha256":"a"*64,"antenna":"external","pending_verify":False,"confirmed":True,
                 "image_limit":app.MAX_SIDECAR_FIRMWARE,"update":{"state":"idle","busy":False,"offset":0,"total":0,
                 "error":"","retry_allowed":True,"expected_elf_sha256":""}}
@@ -290,7 +290,7 @@ class AddonTests(unittest.TestCase):
         before=len(self.gateway.calls)
         for _ in range(3):
             h=self.handler(path="/api/sidecar/status");h.do_GET()
-            self.assertEqual(json.loads(h.results[0][1])["mac"],app.SIDECAR_MAC)
+            self.assertEqual(json.loads(h.results[0][1])["mac"],"10:bd:a3:b1:5b:f0")
         self.assertEqual(len(self.gateway.calls),before)  # browser tabs only read the shared cache
         image=b"\xe9"+b"x"*(app.MAX_SIDECAR_FIRMWARE-1)
         h=self.handler(path="/api/sidecar/update")
@@ -361,10 +361,17 @@ class AddonTests(unittest.TestCase):
     def test_sidecar_requires_identity_antenna_and_gateway_permission(self):
         data=self.sidecar_status()
         self.gateway.request=lambda *a,**k:(200,"application/json",json.dumps(data).encode())
-        for change in ({"mac":"10:bd:a3:b2:17:80"},{"antenna":"onboard"},{"online":False},{"pending_verify":True},
+        for change in ({"mac":"10:bd:a3:b1:5b"},{"mac":"10:BD:A3:B1:5B:F0"},{"mac":"00:00:00:00:00:00"},{"mac":"01:00:5e:00:00:01"},{"mac":None},{"antenna":"onboard"},{"online":False},{"pending_verify":True},
                        {"update":{"busy":True,"retry_allowed":True}},{"update":{"busy":False,"retry_allowed":False}}):
             data.clear();data.update(self.sidecar_status(**change));self.panel.sidecar.poll_once()
             self.assertEqual(self.panel.proxy("sidecar_update",body=b"\xe9signed")[0],409,change)
+
+    def test_sidecar_accepts_any_well_formed_unicast_mac(self):
+        data=self.sidecar_status(mac="10:bd:a3:cd:09:54")
+        self.gateway.request=lambda *a,**k:(200,"application/json",json.dumps(data).encode())
+        self.panel.sidecar.poll_once()
+        with self.panel.sidecar.lock:
+            self.assertTrue(self.panel.sidecar._ready())
 
     def test_sidecar_status_yields_to_collector_without_queueing(self):
         code,_,raw=self.panel.proxy("sidecar_status")
@@ -435,7 +442,7 @@ class AddonTests(unittest.TestCase):
         self.assertFalse(worker.is_alive())
         code,_,raw=self.panel.proxy("sidecar_status")
         self.assertEqual(code,200)
-        self.assertEqual(json.loads(raw)["mac"],app.SIDECAR_MAC)
+        self.assertEqual(json.loads(raw)["mac"],"10:bd:a3:b1:5b:f0")
 
     def test_sidecar_never_uploads_if_feed_has_not_stopped(self):
         data=self.sidecar_status();starts=[]

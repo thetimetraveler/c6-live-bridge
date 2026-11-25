@@ -2351,15 +2351,16 @@ $('zigbee-upload').onclick=async()=>{const f=zigbeeFile,note=$('zigbee-fw-note')
   $('zigbee-upload').disabled=true;note.textContent='Sending the image to the node…';
   try{if(!await ensureMaintenance())return;await req('zigbee/update',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:f});note.textContent='Accepted. The node is restarting into the new image; watch the session return to Running.'}
   catch(e){note.textContent='Node update failed: '+e.message}finally{$('zigbee-upload').disabled=!zigbeeFile}};
-const SIDECAR_MIN=8192,SIDECAR_LIMIT=720896,SIDECAR_MAC='10:bd:a3:b1:5b:f0',SIDE_HASH=/^[0-9a-f]{64}$/i;
+const SIDECAR_MIN=8192,SIDECAR_LIMIT=720896,SIDE_HASH=/^[0-9a-f]{64}$/i,SIDE_MAC=/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/;
+const sidecarMacOk=m=>typeof m==='string'&&SIDE_MAC.test(m)&&m!=='00:00:00:00:00:00'&&!(parseInt(m.slice(0,2),16)&1);
 let sidecarFile=null,sidecarFileValid=false,sidecarStatus=null,sidecarStatusAt=0,sidecarSending=false,sidecarCandidate=null,sidecarMessage='',sidecarFetching=false;
 function sidecarFresh(s){const m=s?.monitoring;return !!(m&&m.delayed===false&&!m.upload_in_flight&&!m.awaiting_fresh_status&&
   !m.event_feed_paused&&Number.isFinite(m.age_s)&&m.age_s+(Date.now()-sidecarStatusAt)/1000<=45)}
 function sidecarReady(s){const u=s?.update;return !!(s?.schema_version===1&&s.supported===true&&s.online===true&&
-  typeof s.mac==='string'&&s.mac.toLowerCase()===SIDECAR_MAC&&s.antenna==='external'&&s.pending_verify===false&&
+  sidecarMacOk(s.mac)&&s.antenna==='external'&&s.pending_verify===false&&
   (s.slot===0||s.slot===1)&&Number.isSafeInteger(s.boot_id)&&s.boot_id>=0&&SIDE_HASH.test(s.elf_sha256||'')&&
   sidecarFresh(s)&&u?.busy===false&&u.retry_allowed===true&&!sidecarSending)}
-function sidecarConfirmed(s,baseline){const u=s?.update,h=u?.expected_elf_sha256;return !!(s?.online===true&&typeof s.mac==='string'&&s.mac.toLowerCase()===SIDECAR_MAC&&
+function sidecarConfirmed(s,baseline){const u=s?.update,h=u?.expected_elf_sha256;return !!(s?.online===true&&sidecarMacOk(s.mac)&&(!baseline||s.mac.toLowerCase()===baseline.mac.toLowerCase())&&
   s.confirmed===true&&s.pending_verify===false&&u?.state==='confirmed'&&u.busy===false&&SIDE_HASH.test(h||'')&&typeof s.elf_sha256==='string'&&s.elf_sha256.toLowerCase()===h.toLowerCase()&&
   (s.slot===0||s.slot===1)&&Number.isSafeInteger(s.boot_id)&&s.boot_id>=0&&(!baseline||(s.boot_id!==baseline.boot&&s.slot!==baseline.slot)))}
 function renderSidecar(s){const pill=$('sidecar-pill'),facts=$('sidecar-facts'),u=s?.update||{},m=s?.monitoring||{};
@@ -2403,7 +2404,7 @@ $('sidecar-firmware').onchange=e=>pickSidecar(e.target.files[0]||null);
 $('sidecar-upload').onclick=async()=>{const f=sidecarFile;let s=sidecarStatus;if(!f||!sidecarFileValid||!sidecarReady(s))return;
   if(!await confirmSheet('Update the CCX listener?',`${f.name} (${f.size.toLocaleString()} bytes) will be sent once. Sidecar input and actions pause; other bridge lighting continues.`,'Update'))return;
   s=sidecarStatus;if(f!==sidecarFile||!sidecarFileValid||!sidecarReady(s)){sidecarMessage='Listener status changed; wait until it permits an update.';renderSidecar(s);return}
-  sidecarCandidate={boot:s.boot_id,slot:s.slot};sidecarSending=true;sidecarMessage='Sending once. Waiting for gateway progress and confirmation.';renderSidecar(s);
+  sidecarCandidate={boot:s.boot_id,slot:s.slot,mac:s.mac};sidecarSending=true;sidecarMessage='Sending once. Waiting for gateway progress and confirmation.';renderSidecar(s);
   try{await req('sidecar/update',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:f});sidecarMessage='Transfer response received; checking the running image.'}
   catch(e){sidecarMessage='The upload response was lost or rejected; the outcome is uncertain. Checking status without resending.'}
   finally{sidecarSending=false;await loadSidecarStatus()}};

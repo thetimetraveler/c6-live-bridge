@@ -178,7 +178,7 @@ class CcxFeedTests(unittest.TestCase):
                 sock=self.sock;self.sock=None
                 return Response(sock,self.index)
             def close(self): pass
-        data={"schema_version":1,"supported":True,"online":True,"mac":app.SIDECAR_MAC,"antenna":"external",
+        data={"schema_version":1,"supported":True,"online":True,"mac":"10:bd:a3:b1:5b:f0","antenna":"external",
               "boot_id":12,"slot":0,"elf_sha256":"a"*64,"pending_verify":False,"confirmed":True,
               "update":{"state":"idle","busy":False,"retry_allowed":True}}
         class Gateway:

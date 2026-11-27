@@ -1009,6 +1009,83 @@ class ShowCollectorTests(unittest.TestCase):
         state=json.loads(self.mqtt.topics("ccx_bridge/gateway/state")[-1][1])
         self.assertEqual((state["lighting_output"],state["zigbee_member_link"]),("n4","offline"))
 
+    HEALTH_STATUS={"gateway_uptime_ms":407405,"endpoint_online":True,"thread_role":2,"uart_framing_errors":13,
+        "diagnostics":{"reset_reason":1,"heap_largest":31744},
+        "endpoint_health":{"present":True,"uptime_ms":422365,"reset_reason":4,"link_rx_crc":0},
+        "endpoint_safety":{"present":True,"phase":"attached","faults":0,"router_count":18},
+        "passive_touchbar":{"online":True,"bad_crc":0,"sidecar_health":{"reset_reason":14,"uptime_ms":5404532}},
+        "direct_routing":{"resolved":7,"arming":{"node_resets":2}}}
+
+    def test_health_values_come_only_from_what_the_gateway_reports(self):
+        s=dict(self.HEALTH_STATUS)
+        self.assertEqual(app.health_value(s,"endpoint_health.uptime_ms","uptime"),422)
+        self.assertEqual(app.health_value(s,"endpoint_health.reset_reason","reset"),"panic")
+        self.assertEqual(app.health_value(s,"passive_touchbar.sidecar_health.reset_reason","reset"),"power_glitch")
+        self.assertEqual(app.health_value({"diagnostics":{"reset_reason":99}},"diagnostics.reset_reason","reset"),"code_99")
+        self.assertEqual(app.health_value(s,"thread_role","role"),"child")
+        self.assertEqual(app.health_value(s,"passive_touchbar.online","online"),"online")
+        self.assertEqual(app.health_value(s,"endpoint_safety.phase","text"),"attached")
+        self.assertEqual(app.health_value(s,"direct_routing.arming.node_resets","count"),2)
+        # The role is the last HELLO's: it is not a reading while the endpoint is offline.
+        self.assertIsNone(app.health_value(dict(s,endpoint_online=False),"thread_role","role"))
+        # A block marked absent holds zeros, not readings.
+        absent=dict(s,endpoint_health={"present":False,"uptime_ms":0,"reset_reason":0})
+        self.assertIsNone(app.health_value(absent,"endpoint_health.uptime_ms","uptime"))
+        self.assertIsNone(app.health_value(absent,"endpoint_health.reset_reason","reset"))
+        for junk in (True,-1,1.5,"7",None,[1],2**53):
+            self.assertIsNone(app.health_value({"uart_crc_errors":junk},"uart_crc_errors","count"))
+        self.assertIsNone(app.health_value({"passive_touchbar":{"online":1}},"passive_touchbar.online","online"))
+        self.assertIsNone(app.health_value({"diagnostics":7},"diagnostics.heap_min","bytes"))
+        self.assertEqual(app.health_state(None),{})
+        self.assertEqual(set(app.health_state({})),{f"{g}_{k}" for g,k,*_ in app.HEALTH_SENSORS})
+        self.assertEqual(len(set((g,k) for g,k,*_ in app.HEALTH_SENSORS)),len(app.HEALTH_SENSORS))
+        self.assertTrue(all(kind in app.HEALTH_KINDS and g in app.HEALTH_DEVICES for g,_,_,_,kind in app.HEALTH_SENSORS))
+
+    def test_health_sensors_announce_reported_values_and_publish_once_a_minute(self):
+        health=lambda:[c for c in self.mqtt.topics("/config") if "/ccx_bridge_health_" in c[0]]
+        self.collect();self.sensors.step()
+        self.assertEqual((health(),self.mqtt.topics("ccx_bridge/health/state")),([],[]))  # a gateway that reports none of it
+        self.STATUS_EXTRA=self.HEALTH_STATUS
+        with patch("app.time.monotonic",return_value=5000.0):
+            self.collect();self.collect();self.mqtt.messages.clear();self.sensors.step()
+        configs={c[0]:json.loads(c[1]) for c in health()}
+        self.assertEqual(len(configs),17)  # one per reading in HEALTH_STATUS
+        self.assertTrue(all(c[2] for c in health()))
+        framing=configs["homeassistant/sensor/ccx_bridge_health_endpoint/link_framing_errors/config"]
+        self.assertEqual((framing["unique_id"],framing["state_class"],framing["entity_category"],framing["availability_topic"]),
+                         ("ccx_bridge_health_endpoint_link_framing_errors","total_increasing","diagnostic","ccx_bridge/status"))
+        self.assertEqual((framing["device"]["identifiers"],framing["device"]["via_device"]),(["ccx_bridge_endpoint"],"ccx_bridge_gateway"))
+        uptime=configs["homeassistant/sensor/ccx_bridge_health_gateway/uptime/config"]
+        self.assertEqual((uptime["unit_of_measurement"],uptime["device_class"],uptime["state_class"]),("s","duration","measurement"))
+        self.assertEqual(uptime["device"]["identifiers"],["ccx_bridge_gateway"]);self.assertNotIn("via_device",uptime["device"])
+        self.assertNotIn("state_class",configs["homeassistant/sensor/ccx_bridge_health_endpoint/reset_reason/config"])
+        (topic,payload,retain),=self.mqtt.topics("ccx_bridge/health/state")
+        state=json.loads(payload)
+        self.assertTrue(retain)
+        self.assertEqual((state["gateway_uptime"],state["endpoint_reset_reason"],state["endpoint_thread_role"],state["sniffer_link"],
+                          state["sniffer_reset_reason"],state["zigbee_restarts"],state["endpoint_link_framing_errors"]),
+                         (407,"panic","child","online","power_glitch",2,13))
+        self.assertIsNone(state["zigbee_uptime"])  # not reported: null, and never announced
+        # A change inside the minute waits; after the minute it is sent, with a vanished reading as null.
+        self.STATUS_EXTRA=dict(self.HEALTH_STATUS,uart_framing_errors=14,endpoint_health={"present":False})
+        with patch("app.time.monotonic",return_value=5030.0):
+            self.collect();self.collect();self.mqtt.messages.clear();self.sensors.step()
+        self.assertEqual((health(),self.mqtt.topics("ccx_bridge/health/state")),([],[]))
+        with patch("app.time.monotonic",return_value=5061.0):
+            self.sensors.step()
+        state=json.loads(self.mqtt.topics("ccx_bridge/health/state")[-1][1])
+        self.assertEqual((state["endpoint_link_framing_errors"],state["endpoint_uptime"],state["endpoint_reset_reason"]),(14,None,None))
+        self.assertEqual(health(),[])
+        with patch("app.time.monotonic",return_value=5200.0):
+            self.mqtt.messages.clear();self.sensors.step()
+        self.assertEqual(self.mqtt.topics("ccx_bridge/health/state"),[])  # unchanged: silent
+        # A reading that first appears later is announced then, and the state follows at once.
+        self.STATUS_EXTRA=dict(self.STATUS_EXTRA,zigbee_node_health={"uptime_ms":88571,"reset_reason":3})
+        with patch("app.time.monotonic",return_value=5201.0):
+            self.collect();self.collect();self.mqtt.messages.clear();self.sensors.step()
+        self.assertEqual(sorted(c[0].rsplit("/",2)[1] for c in health()),["reset_reason","uptime"])
+        self.assertEqual(json.loads(self.mqtt.topics("ccx_bridge/health/state")[-1][1])["zigbee_reset_reason"],"software")
+
     def test_gateway_timezone_overrides_home_assistant_for_show_targets(self):
         self.collect();self.collect();self.sensors.step()
         with self.panel.lock:

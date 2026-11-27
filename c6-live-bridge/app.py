@@ -1573,6 +1573,111 @@ ZIGBEE_LINK_ATTRIBUTES = ("state", "radio", "role", "role_verified_claim", "boot
                           "identity_authenticated", "rf_membership_verified")
 
 
+RESET_REASONS = ("unknown", "power_on", "external", "software", "panic", "interrupt_watchdog", "task_watchdog", "watchdog",
+                 "deep_sleep", "brownout", "sdio", "usb", "jtag", "efuse", "power_glitch", "cpu_lockup")
+THREAD_ROLES = ("disabled", "detached", "child", "router", "leader")
+HEALTH_INTERVAL_S = 60
+HEALTH_DEVICES = {
+    # group: (device name, model); the gateway group joins the existing gateway device
+    "gateway": ("CCX Bridge Gateway", "C6 bridge gateway"),
+    "endpoint": ("CCX Bridge CCX endpoint", "Thread endpoint"),
+    "sniffer": ("CCX Bridge CCX sniffer", "Passive CCX sniffer"),
+    "zigbee": ("CCX Bridge Zigbee node", "Zigbee end device"),
+}
+# Kinds: count restarts from zero with its board (total_increasing); gauge, bytes and ms are measurements;
+# uptime is milliseconds reported as seconds; reset, role, text and online are states without statistics.
+HEALTH_KINDS = {
+    "count": {"state_class": "total_increasing"},
+    "gauge": {"state_class": "measurement"},
+    "bytes": {"state_class": "measurement", "unit_of_measurement": "B", "device_class": "data_size"},
+    "ms": {"state_class": "measurement", "unit_of_measurement": "ms", "device_class": "duration"},
+    "uptime": {"state_class": "measurement", "unit_of_measurement": "s", "device_class": "duration"},
+    "reset": {}, "role": {}, "text": {}, "online": {},
+}
+HEALTH_SENSORS = (
+    # group, key, name, path into /api/status, kind
+    ("gateway", "uptime", "Uptime", "gateway_uptime_ms", "uptime"),
+    ("gateway", "reset_reason", "Last reset", "diagnostics.reset_reason", "reset"),
+    ("gateway", "heap_largest", "Largest free heap block", "diagnostics.heap_largest", "bytes"),
+    ("gateway", "heap_min", "Lowest free heap", "diagnostics.heap_min", "bytes"),
+    ("gateway", "network_disconnects", "Network disconnects", "diagnostics.wifi_disconnects", "count"),
+    ("gateway", "n4_failures", "N4 connection failures", "diagnostics.wss_failures", "count"),
+    ("gateway", "socket_failures", "Socket failures", "diagnostics.socket_failures", "count"),
+    ("gateway", "delivery_failed", "Commands not delivered", "diagnostics.delivery_failed", "count"),
+    ("gateway", "acceptance_p95", "Command acceptance p95", "diagnostics.acceptance_p95_ms", "ms"),
+    ("endpoint", "uptime", "Uptime", "endpoint_health.uptime_ms", "uptime"),
+    ("endpoint", "reset_reason", "Last reset", "endpoint_health.reset_reason", "reset"),
+    ("endpoint", "thread_role", "Thread role", "thread_role", "role"),
+    ("endpoint", "safety_phase", "Safety phase", "endpoint_safety.phase", "text"),
+    ("endpoint", "safety_faults", "Safety faults", "endpoint_safety.faults", "gauge"),
+    ("endpoint", "thread_routers", "Thread routers heard", "endpoint_safety.router_count", "gauge"),
+    ("endpoint", "tx_blocked", "Transmissions blocked", "endpoint_safety.tx_blocked", "count"),
+    ("endpoint", "heap_min", "Lowest free heap", "endpoint_health.heap_min", "bytes"),
+    ("endpoint", "commands", "Commands received", "endpoint_cmd_frames", "count"),
+    ("endpoint", "commands_lost", "Commands lost on the link", "endpoint_cmd_lost", "count"),
+    ("endpoint", "link_crc_errors", "Link CRC errors at the gateway", "uart_crc_errors", "count"),
+    ("endpoint", "link_framing_errors", "Link framing errors at the gateway", "uart_framing_errors", "count"),
+    ("endpoint", "link_overflows", "Link overflows at the gateway", "uart_overflows", "count"),
+    ("endpoint", "rx_crc_errors", "Link CRC errors at the endpoint", "endpoint_health.link_rx_crc", "count"),
+    ("endpoint", "rx_framing_errors", "Link framing errors at the endpoint", "endpoint_health.link_rx_framing", "count"),
+    ("endpoint", "tx_drops", "Frames dropped before sending", "endpoint_health.tx_drops", "count"),
+    ("endpoint", "clock_unanswered", "Clock requests unanswered", "endpoint_clock.unanswered", "count"),
+    ("sniffer", "link", "Link", "passive_touchbar.online", "online"),
+    ("sniffer", "uptime", "Uptime", "passive_touchbar.sidecar_health.uptime_ms", "uptime"),
+    ("sniffer", "reset_reason", "Last reset", "passive_touchbar.sidecar_health.reset_reason", "reset"),
+    ("sniffer", "heap_min", "Lowest free heap", "passive_touchbar.sidecar_health.heap_min", "bytes"),
+    ("sniffer", "frames", "Frames received", "passive_touchbar.wire_frames", "count"),
+    ("sniffer", "crc_errors", "Link CRC errors at the gateway", "passive_touchbar.bad_crc", "count"),
+    ("sniffer", "stream_errors", "Link stream errors at the gateway", "passive_touchbar.stream_errors", "count"),
+    ("sniffer", "rejected_hellos", "HELLOs rejected", "passive_touchbar.hello_rejected", "count"),
+    ("sniffer", "radio_drops", "Radio frames dropped", "passive_touchbar.b1_rx_drops", "count"),
+    ("sniffer", "uart_drops", "Frames dropped before sending", "passive_touchbar.b1_uart_drops", "count"),
+    ("sniffer", "decrypt_failures", "Decrypt failures", "passive_touchbar.b1_decrypt_failures", "count"),
+    ("zigbee", "uptime", "Uptime", "zigbee_node_health.uptime_ms", "uptime"),
+    ("zigbee", "reset_reason", "Last reset", "zigbee_node_health.reset_reason", "reset"),
+    ("zigbee", "heap_min", "Lowest free heap", "zigbee_node_health.heap_min", "bytes"),
+    ("zigbee", "restarts", "Restarts seen by the gateway", "direct_routing.arming.node_resets", "count"),
+    ("zigbee", "link_crc_errors", "Link CRC errors at the gateway", "direct_zigbee.crc_errors", "count"),
+    ("zigbee", "protocol_errors", "Protocol errors", "zigbee_node_health.protocol_errors", "count"),
+    ("zigbee", "lamps_resolved", "Lamps resolved", "direct_routing.resolved", "gauge"),
+    ("zigbee", "lamps_unreachable", "Lamps unreachable", "direct_routing.unreachable", "gauge"),
+    ("zigbee", "external_changes", "Lamp changes made elsewhere", "direct_routing.external_changes", "count"),
+)
+
+
+def health_value(status, path, kind):
+    """One health reading from /api/status, or None when the gateway does not report it.
+
+    A block that carries "present": false holds no reading, and the Thread role is the last
+    HELLO's, so it counts only while the endpoint is online.
+    """
+    node = status
+    for part in path.split("."):
+        if not isinstance(node, dict) or node.get("present") is False:
+            return None
+        node = node.get(part)
+    if kind == "online":
+        return ("online" if node else "offline") if type(node) is bool else None
+    if kind == "text":
+        return clean_text(node, 32)
+    if type(node) is not int or not 0 <= node < 2 ** 53:
+        return None
+    if kind == "reset":
+        return RESET_REASONS[node] if node < len(RESET_REASONS) else f"code_{node}"
+    if kind == "role":
+        if status.get("endpoint_online") is not True:
+            return None
+        return THREAD_ROLES[node] if node < len(THREAD_ROLES) else f"code_{node}"
+    return node // 1000 if kind == "uptime" else node
+
+
+def health_state(status):
+    """Every health sensor's value by "<group>_<key>"; None where the gateway reports nothing."""
+    if not isinstance(status, dict):
+        return {}
+    return {f"{group}_{key}": health_value(status, path, kind) for group, key, _, path, kind in HEALTH_SENSORS}
+
+
 def gateway_state(status):
     """Gateway-wide sensor values: which output the bridge drives and whether the Zigbee member answers."""
     output = output_state(status) if isinstance(status, dict) else None
@@ -1633,6 +1738,7 @@ class ShowSensors:
         self.client, self.retry_at, self.failures = None, 0.0, 0
         self.discovered, self.published, self.available = {}, {}, None
         self.fallback_due = 0.0
+        self.health_due = 0.0
         self.stop = threading.Event()
 
     FALLBACK_TOPIC = PREFIX + "/n4_fallback/state"
@@ -1701,6 +1807,46 @@ class ShowSensors:
                       "origin": {"name": "CCX Bridge", "support_url": "https://github.com/thetimetraveler/c6-live-bridge"}}
             yield f"homeassistant/sensor/{self.PREFIX}_gateway/{key}/config", json.dumps(config, separators=(",", ":"))
 
+    HEALTH_TOPIC = PREFIX + "/health/state"
+
+    def health_discovery(self, group, key, name, kind):
+        device_name, model = HEALTH_DEVICES[group]
+        device = {"identifiers": [f"{self.PREFIX}_{group}"], "name": device_name, "manufacturer": "CCX Bridge", "model": model}
+        if group != "gateway":
+            device["via_device"] = f"{self.PREFIX}_gateway"
+        config = {"name": name, "unique_id": f"{self.PREFIX}_health_{group}_{key}", "state_topic": self.HEALTH_TOPIC,
+                  "value_template": "{{ value_json.%s_%s }}" % (group, key), "availability_topic": self.AVAILABILITY,
+                  "entity_category": "diagnostic", "device": device,
+                  "origin": {"name": "CCX Bridge", "support_url": "https://github.com/thetimetraveler/c6-live-bridge"}}
+        config.update(HEALTH_KINDS[kind])
+        return f"homeassistant/sensor/{self.PREFIX}_health_{group}/{key}/config", json.dumps(config, separators=(",", ":"))
+
+    def publish_health(self, status):
+        """Link and board health as sensors, so Home Assistant keeps their history.
+
+        A sensor is announced the first time the gateway reports its value, so an older gateway
+        shows fewer sensors. A value that later goes missing is sent as null, which Home Assistant
+        shows as unknown. Values are sent at most once a minute.
+        """
+        values = health_state(status)
+        if not values:
+            return
+        known = self.discovered.setdefault("health", set())
+        announced = False
+        for group, key, name, _, kind in HEALTH_SENSORS:
+            ident = f"{group}_{key}"
+            if values[ident] is not None and ident not in known:
+                self.client.publish(*self.health_discovery(group, key, name, kind), retain=True)
+                known.add(ident)
+                announced = True
+        payload = json.dumps(values, separators=(",", ":"), sort_keys=True)
+        if not known or self.published.get("health") == payload:
+            return
+        if announced or time.monotonic() >= self.health_due:
+            self.client.publish(self.HEALTH_TOPIC, payload, retain=True)
+            self.published["health"] = payload
+            self.health_due = time.monotonic() + HEALTH_INTERVAL_S
+
     def remove(self, zone_id):
         for key, *_ in SHOW_SENSORS:
             self.client.publish(f"homeassistant/sensor/{self.PREFIX}_{zone_id}/{key}/config", b"", retain=True)
@@ -1720,11 +1866,12 @@ class ShowSensors:
         if self.published.get("gateway") != gateway:
             self.client.publish(f"{self.PREFIX}/gateway/state", gateway, retain=True)
             self.published["gateway"] = gateway
+        self.publish_health(inputs["status"])
         zones = {}
         for zone in inputs["zones"]:
             if type(zone.get("zone_id")) is int and zone["zone_id"] > 0 and type(zone.get("serial")) is int and zone["serial"] > 0:
                 zones[zone["zone_id"]] = zone
-        for zone_id in [z for z in self.discovered if z not in ("gateway", "fallback") and z not in zones]:
+        for zone_id in [z for z in self.discovered if z not in ("gateway", "fallback", "health") and z not in zones]:
             self.remove(zone_id)
             del self.discovered[zone_id]
             self.published.pop(zone_id, None)

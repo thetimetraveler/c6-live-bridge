@@ -400,6 +400,16 @@ minutes old or the app stops (MQTT last will). Messages are retained, and state
 is published only when it changes. A zone removed from the mapping has its
 sensors removed.
 
+The same setting publishes health sensors, so Home Assistant keeps a history
+of each link and board: uptime, last reset, lowest free heap and link error
+counts for the gateway, the CCX endpoint, the CCX sniffer and the Zigbee node,
+and the endpoint's Thread role, safety phase and faults. They are diagnostic
+sensors on the devices **CCX Bridge Gateway**, **CCX Bridge CCX endpoint**,
+**CCX Bridge CCX sniffer** and **CCX Bridge Zigbee node**. A sensor appears the
+first time the gateway reports its value. Counters restart from zero when their
+board restarts, and a reading the gateway stops reporting becomes unknown.
+Health values are sent at most once a minute to `ccx_bridge/health/state`.
+
 Turn this off with `show_sensors: false`. The app reads broker settings from
 the Supervisor (`services: mqtt:want`) and still has no third-party Python
 dependencies.

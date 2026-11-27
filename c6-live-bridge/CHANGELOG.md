@@ -1,3 +1,9 @@
+## 0.27.0
+
+- Health history. With show sensors on, the app publishes link and board health as Home Assistant diagnostic sensors, so their history and long-term statistics are kept: uptime, last reset, lowest free heap, and link error counts for the gateway, the CCX endpoint, the CCX sniffer and the Zigbee node, plus the endpoint's Thread role, safety phase and faults. The sensors sit on four devices: **CCX Bridge Gateway**, **CCX Bridge CCX endpoint**, **CCX Bridge CCX sniffer** and **CCX Bridge Zigbee node**.
+- A sensor appears the first time the gateway reports its value, so an older gateway shows fewer of them. Counters restart from zero when their board restarts; Home Assistant's statistics account for that. Values are sent at most once a minute. This update requires no firmware changes.
+- A sniffer or CCA node firmware update is offered for the board the gateway reports, not for one fixed board. The CCA expected MAC remains the one you set.
+
 ## 0.26.0
 
 - App fallback through N4. While the gateway has been unreachable for two minutes, the app drives the bridged Ketra lamps itself: it reads each mapped Lutron light from Home Assistant and writes the matching state to that zone's N4 group. It hands control back, and sends nothing more, as soon as the gateway answers any request. New options: `n4_fallback` (`auto`, `off` or `force`; default `auto`), `n4_host`, `n4_password`, `n4_verify_tls` and `n4_seed_zones`. Without `n4_host` and `n4_password` nothing changes.

@@ -10,7 +10,7 @@ configuration:
     description: Home Assistant integrations whose lights are used to label zones, show areas and live state. Zones are matched by serial number, then by name.
   show_sensors:
     name: Show sensors
-    description: Publish each bridged zone's active Natural Show, show target, requested color temperature and brightness, and confirmed brightness, plus the gateway's lighting output and Zigbee member link, to Home Assistant through MQTT discovery. Needs an MQTT broker app such as Mosquitto.
+    description: Publish each bridged zone's active Natural Show, show target, requested color temperature and brightness, and confirmed brightness, plus the gateway's lighting output and Zigbee member link and the health of the gateway and its boards, to Home Assistant through MQTT discovery. Needs an MQTT broker app such as Mosquitto.
   n4_fallback:
     name: App fallback through N4
     description: "auto: while the gateway has been unreachable for two minutes, the app sends each bridged Lutron zone's state to its Ketra N4 group, and stops as soon as the gateway answers. off: never. force: always, whatever the gateway does; use it only while the gateway is powered off. Needs the N4 address and password below."

@@ -1583,16 +1583,17 @@ HEALTH_DEVICES = {
     "endpoint": ("CCX Bridge CCX endpoint", "Thread endpoint"),
     "sniffer": ("CCX Bridge CCX sniffer", "Passive CCX sniffer"),
     "zigbee": ("CCX Bridge Zigbee node", "Zigbee end device"),
+    "cca": ("CCX Bridge CCA node", "CCA shade radio"),
 }
 # Kinds: count restarts from zero with its board (total_increasing); gauge, bytes and ms are measurements;
-# uptime is milliseconds reported as seconds; reset, role, text and online are states without statistics.
+# uptime is milliseconds reported as seconds; reset, role, text, online and present are states without statistics.
 HEALTH_KINDS = {
     "count": {"state_class": "total_increasing"},
     "gauge": {"state_class": "measurement"},
     "bytes": {"state_class": "measurement", "unit_of_measurement": "B", "device_class": "data_size"},
     "ms": {"state_class": "measurement", "unit_of_measurement": "ms", "device_class": "duration"},
     "uptime": {"state_class": "measurement", "unit_of_measurement": "s", "device_class": "duration"},
-    "reset": {}, "role": {}, "text": {}, "online": {},
+    "reset": {}, "role": {}, "text": {}, "online": {}, "present": {},
 }
 HEALTH_SENSORS = (
     # group, key, name, path into /api/status, kind
@@ -1642,6 +1643,15 @@ HEALTH_SENSORS = (
     ("zigbee", "lamps_resolved", "Lamps resolved", "direct_routing.resolved", "gauge"),
     ("zigbee", "lamps_unreachable", "Lamps unreachable", "direct_routing.unreachable", "gauge"),
     ("zigbee", "external_changes", "Lamp changes made elsewhere", "direct_routing.external_changes", "count"),
+    # The gateway's "cca" summary (gateway firmware with the CCA restart log); health fields are
+    # null until the node's current boot answers its health request.
+    ("cca", "link", "Link", "cca.online", "online"),
+    ("cca", "uptime", "Uptime", "cca.uptime_ms", "uptime"),
+    ("cca", "reset_reason", "Last reset", "cca.reset_reason", "reset"),
+    ("cca", "heap_min", "Lowest free heap", "cca.heap_min", "bytes"),
+    ("cca", "reads_failed", "Link reads failed at the gateway", "cca.reads_failed", "count"),
+    ("cca", "restarts", "Restarts seen by the gateway", "cca.restarts", "count"),
+    ("cca", "radio", "Radio", "cca.radio_present", "present"),
 )
 
 
@@ -1658,6 +1668,8 @@ def health_value(status, path, kind):
         node = node.get(part)
     if kind == "online":
         return ("online" if node else "offline") if type(node) is bool else None
+    if kind == "present":
+        return ("present" if node else "absent") if type(node) is bool else None
     if kind == "text":
         return clean_text(node, 32)
     if type(node) is not int or not 0 <= node < 2 ** 53:

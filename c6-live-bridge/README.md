@@ -402,10 +402,11 @@ sensors removed.
 
 The same setting publishes health sensors, so Home Assistant keeps a history
 of each link and board: uptime, last reset, lowest free heap and link error
-counts for the gateway, the CCX endpoint, the CCX sniffer and the Zigbee node,
-and the endpoint's Thread role, safety phase and faults. They are diagnostic
-sensors on the devices **CCX Bridge Gateway**, **CCX Bridge CCX endpoint**,
-**CCX Bridge CCX sniffer** and **CCX Bridge Zigbee node**. A sensor appears the
+counts for the gateway, the CCX endpoint, the CCX sniffer, the Zigbee node and
+the CCA node, the endpoint's Thread role, safety phase and faults, and the CCA
+node's restarts and radio presence. They are diagnostic sensors on the devices
+**CCX Bridge Gateway**, **CCX Bridge CCX endpoint**, **CCX Bridge CCX sniffer**,
+**CCX Bridge Zigbee node** and **CCX Bridge CCA node**. A sensor appears the
 first time the gateway reports its value. Counters restart from zero when their
 board restarts, and a reading the gateway stops reporting becomes unknown.
 Health values are sent at most once a minute to `ccx_bridge/health/state`.

@@ -1014,7 +1014,9 @@ class ShowCollectorTests(unittest.TestCase):
         "endpoint_health":{"present":True,"uptime_ms":422365,"reset_reason":4,"link_rx_crc":0},
         "endpoint_safety":{"present":True,"phase":"attached","faults":0,"router_count":18},
         "passive_touchbar":{"online":True,"bad_crc":0,"sidecar_health":{"reset_reason":14,"uptime_ms":5404532}},
-        "direct_routing":{"resolved":7,"arming":{"node_resets":2}}}
+        "direct_routing":{"resolved":7,"arming":{"node_resets":2}},
+        "cca":{"enabled":True,"ready":True,"online":True,"status_age_ms":120,"boot_id":77,"uptime_ms":None,
+               "reset_reason":None,"heap_min":None,"reads_ok":900,"reads_failed":4,"restarts":1,"radio_present":True}}
 
     def test_health_values_come_only_from_what_the_gateway_reports(self):
         s=dict(self.HEALTH_STATUS)
@@ -1036,6 +1038,17 @@ class ShowCollectorTests(unittest.TestCase):
             self.assertIsNone(app.health_value({"uart_crc_errors":junk},"uart_crc_errors","count"))
         self.assertIsNone(app.health_value({"passive_touchbar":{"online":1}},"passive_touchbar.online","online"))
         self.assertIsNone(app.health_value({"diagnostics":7},"diagnostics.heap_min","bytes"))
+        # The CCA node: health readings are null until its current boot has answered.
+        cca={"cca":{"online":True,"uptime_ms":62000,"reset_reason":6,"heap_min":150000,"reads_failed":3,
+                    "restarts":2,"radio_present":True}}
+        self.assertEqual([app.health_value(cca,"cca."+k,kind) for k,kind in (("online","online"),("uptime_ms","uptime"),
+            ("reset_reason","reset"),("heap_min","bytes"),("reads_failed","count"),("restarts","count"),("radio_present","present"))],
+            ["online",62,"task_watchdog",150000,3,2,"present"])
+        fresh={"cca":{"online":False,"uptime_ms":None,"reset_reason":None,"heap_min":None,"radio_present":False}}
+        self.assertEqual([app.health_value(fresh,"cca."+k,kind) for k,kind in (("online","online"),("uptime_ms","uptime"),
+            ("reset_reason","reset"),("heap_min","bytes"),("radio_present","present"))],["offline",None,None,None,"absent"])
+        self.assertIsNone(app.health_value({"cca":{"radio_present":1}},"cca.radio_present","present"))
+        self.assertEqual(app.HEALTH_DEVICES["cca"],("CCX Bridge CCA node","CCA shade radio"))
         self.assertEqual(app.health_state(None),{})
         self.assertEqual(set(app.health_state({})),{f"{g}_{k}" for g,k,*_ in app.HEALTH_SENSORS})
         self.assertEqual(len(set((g,k) for g,k,*_ in app.HEALTH_SENSORS)),len(app.HEALTH_SENSORS))
@@ -1049,7 +1062,11 @@ class ShowCollectorTests(unittest.TestCase):
         with patch("app.time.monotonic",return_value=5000.0):
             self.collect();self.collect();self.mqtt.messages.clear();self.sensors.step()
         configs={c[0]:json.loads(c[1]) for c in health()}
-        self.assertEqual(len(configs),17)  # one per reading in HEALTH_STATUS
+        self.assertEqual(len(configs),21)  # one per reading in HEALTH_STATUS; the CCA node's null health is not announced
+        radio=configs["homeassistant/sensor/ccx_bridge_health_cca/radio/config"]
+        self.assertEqual((radio["device"]["name"],radio["device"]["via_device"]),("CCX Bridge CCA node","ccx_bridge_gateway"))
+        self.assertNotIn("state_class",radio)
+        self.assertNotIn("homeassistant/sensor/ccx_bridge_health_cca/uptime/config",configs)
         self.assertTrue(all(c[2] for c in health()))
         framing=configs["homeassistant/sensor/ccx_bridge_health_endpoint/link_framing_errors/config"]
         self.assertEqual((framing["unique_id"],framing["state_class"],framing["entity_category"],framing["availability_topic"]),
@@ -1066,6 +1083,8 @@ class ShowCollectorTests(unittest.TestCase):
                           state["sniffer_reset_reason"],state["zigbee_restarts"],state["endpoint_link_framing_errors"]),
                          (407,"panic","child","online","power_glitch",2,13))
         self.assertIsNone(state["zigbee_uptime"])  # not reported: null, and never announced
+        self.assertEqual((state["cca_link"],state["cca_radio"],state["cca_reads_failed"],state["cca_restarts"],state["cca_uptime"]),
+                         ("online","present",4,1,None))
         # A change inside the minute waits; after the minute it is sent, with a vanished reading as null.
         self.STATUS_EXTRA=dict(self.HEALTH_STATUS,uart_framing_errors=14,endpoint_health={"present":False})
         with patch("app.time.monotonic",return_value=5030.0):

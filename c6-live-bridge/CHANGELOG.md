@@ -1,3 +1,7 @@
+## 0.28.0
+
+- CCA node health. With show sensors on, a **CCX Bridge CCA node** device carries link, uptime, last reset, lowest free heap, link reads failed at the gateway, restarts seen by the gateway and whether the radio is present. They come from the `cca` section of the gateway's `/api/status`, which needs updated gateway firmware; an older gateway shows none of them. Uptime, last reset and lowest heap appear once the node's current boot has answered the gateway's health request. This update requires no node firmware change.
+
 ## 0.27.0
 
 - Health history. With show sensors on, the app publishes link and board health as Home Assistant diagnostic sensors, so their history and long-term statistics are kept: uptime, last reset, lowest free heap, and link error counts for the gateway, the CCX endpoint, the CCX sniffer and the Zigbee node, plus the endpoint's Thread role, safety phase and faults. The sensors sit on four devices: **CCX Bridge Gateway**, **CCX Bridge CCX endpoint**, **CCX Bridge CCX sniffer** and **CCX Bridge Zigbee node**.

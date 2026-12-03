@@ -68,7 +68,8 @@ ROUTES = {"status": ("GET", "/api/status"), "devices": ("GET", "/api/devices"),
           "sidecar_status": ("GET", "/api/sidecar/status"), "sidecar_update": ("POST", "/api/sidecar/update"),
           "maintenance": ("POST", "/api/maintenance"),
           "power_put": ("PUT", "/api/endpoint/power"),
-          "safety_clear": ("POST", "/api/endpoint/safety/clear")}
+          "safety_clear": ("POST", "/api/endpoint/safety/clear"),
+          "zones_disabled_put": ("PUT", "/api/zones/disabled")}
 # Operator safety actions reach the gateway even while monitoring is backing off.
 SAFETY_ROUTES = ("maintenance", "power_put", "safety_clear")
 SAFETY_CLEAR_CONFIRM = "clear-r1-latch"
@@ -966,8 +967,15 @@ def zone_summary(zone, program, program_age_s, local_ms, light, uptime_ms, outpu
         verdict = {"tone": "wait", "title": worst["title"]}
     else:
         verdict = {"tone": "good", "title": "In sync · following Natural Show" if running else "In sync"}
+    disabled = zone.get("disabled") is True
+    if disabled:
+        # Switched off by the user: nothing is sent, so a mismatch with Lutron is expected, not a fault.
+        checks = [_check("disabled", "info", "Disabled in the bridge",
+                         "Lutron commands for this zone are recorded but not sent, and Lutron gets no lamp report. "
+                         "Enabling it sends the latest command.")]
+        verdict = {"tone": "info", "title": "Disabled · Lutron commands are held"}
     return {"zone": zone.get("zone"), "zone_id": zone.get("zone_id"), "name": zone.get("name"),
-            "n4_group": zone.get("n4_group"), "serial": zone.get("serial"),
+            "n4_group": zone.get("n4_group"), "serial": zone.get("serial"), "disabled": disabled,
             "lutron": lutron, "sent": sent, "lamp": reported_lamp, "show": show, "checks": checks, "verdict": verdict,
             "output": output["backend"], "stale_ms": stale_ms,
             # The gateway's latest programming read for the zone, for the Programming sync view.
@@ -2081,17 +2089,24 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, EOFError, UnicodeDecodeError) as exc: return self.reply(400, {"error": str(exc)})
             except OSError: return self.reply(500, {"error": "CCA configuration could not be saved"})
         route = {"/api/config": "config_put", "/api/timezone": "timezone_put", "/api/endpoint/power": "power_put",
-                 "/api/ketra": "ketra_put", "/api/ccx/rules": "ccx_rules_put"}.get(self.path)
+                 "/api/ketra": "ketra_put", "/api/ccx/rules": "ccx_rules_put",
+                 "/api/zones/disabled": "zones_disabled_put"}.get(self.path)
         if route is None: return self.reply(404, {"error": "unknown endpoint"})
         try:
             if self.headers.get_content_type() != "application/json": raise ValueError("application/json required")
-            body = self.read_body(65536 if route == "config_put" else 16384 if route in ("ketra_put", "ccx_rules_put") else 128)
+            body = self.read_body(65536 if route == "config_put" else 16384 if route in ("ketra_put", "ccx_rules_put") else 1024 if route == "zones_disabled_put" else 128)
             payload = json.loads(body)
             if route == "ccx_rules_put":
                 validate_ccx_rules(payload)
             elif route == "timezone_put":
                 if not isinstance(payload, dict) or set(payload) != {"timezone"} or payload["timezone"] not in SHOW_TIME_ZONES:
                     raise ValueError("expected a supported time zone")
+            elif route == "zones_disabled_put":
+                # The complete list of zones the user has switched off; the gateway keeps it.
+                ids = payload.get("zone_ids") if isinstance(payload, dict) and set(payload) == {"zone_ids"} else None
+                if (not isinstance(ids, list) or len(ids) > 128 or len(set(map(repr, ids))) != len(ids)
+                        or any(type(i) is not int or not 0 <= i <= 65535 for i in ids)):
+                    raise ValueError("expected a list of unique zone IDs")
             elif route == "power_put":
                 if not isinstance(payload, dict) or set(payload) != {"enabled"} or type(payload["enabled"]) is not bool:
                     raise ValueError("expected enabled boolean")

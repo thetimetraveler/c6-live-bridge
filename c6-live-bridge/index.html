@@ -1107,6 +1107,8 @@ function lampAssessment(z,current=lampInputsCurrent()){
   // The app-side fallback is driving this lamp: say so even though gateway monitoring is down.
   if(z?.driver==='app'&&typeof z.verdict?.title==='string')return {tone:'warn',title:z.verdict.title};
   if(!current)return {tone:'wait',title:'Current comparison unavailable'};
+  // Switched off by the user: a mismatch with Lutron is expected.
+  if(z?.disabled===true)return {tone:'info',title:typeof z.verdict?.title==='string'?z.verdict.title:'Disabled'};
   // A held or unrecognised output means no command reaches the lamp, whatever its last reading.
   const output=Array.isArray(z?.checks)?z.checks.find(c=>c?.key==='output'):null;
   if(output&&['bad','warn'].includes(output.status)&&typeof output.title==='string')return {tone:output.status,title:output.title};
@@ -1121,6 +1123,11 @@ function lampAssessment(z,current=lampInputsCurrent()){
   }
   return v;
 }
+/* Disable a bridged bulb (for example while it is unplugged). The gateway keeps the list of disabled zones. */
+function disableButton(z,title){const off=z.disabled===true,b=el('button','secondary',off?'Enable this bulb':'Disable this bulb');b.type='button';
+  b.onclick=async()=>{if(!await confirmSheet(off?`Enable ${title}?`:`Disable ${title}?`,off?'The bridge sends this bulb the latest Lutron command and resumes its reports to Lutron.':'Use this while the bulb is unplugged. The bridge records Lutron commands for this zone but sends nothing to the bulb and no lamp report to Lutron, until you enable it again.',off?'Enable':'Disable'))return;
+    const ids=new Set((Array.isArray(lastZones?.zones)?lastZones.zones:[]).filter(x=>x?.disabled===true&&Number.isInteger(x.zone_id)).map(x=>x.zone_id));if(off)ids.delete(z.zone_id);else ids.add(z.zone_id);b.disabled=true;
+    try{await req('zones/disabled',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({zone_ids:[...ids]})})}catch(e){b.disabled=false;b.textContent=`Could not ${off?'enable':'disable'}: ${e.message}`}};return b}
 function lampSummary(){const lamps=Array.isArray(lastZones?.zones)?lastZones.zones:[],current=lampInputsCurrent(),assessed=lamps.map(z=>lampAssessment(z,current));
   return {lamps,current,assessed,good:assessed.filter(v=>v.tone==='good').length,issues:assessed.filter(v=>['bad','warn'].includes(v.tone)),pending:assessed.filter(v=>!['good','bad','warn'].includes(v.tone)).length}}
 // Startup sequence as the gateway and endpoint report it. The endpoint reports
@@ -1661,7 +1668,7 @@ function zonesView(data,receivedAt){if(data!==lastZones||receivedAt!==undefined)
     const rawChecks=Array.isArray(z.checks)?z.checks.filter(c=>c&&typeof c==='object'):[];
     const checks=z.driver==='app'?rawChecks:!current?[{status:'unknown',title:'Current comparison unavailable',detail:'Gateway monitoring is delayed or unavailable.'}]:observed&&!(z.verdict?.tone==='good'&&v.tone!=='good')?rawChecks:staleChecks(z,rawChecks);
     const body=el('div','lamp-body'),sub=[z.n4_group?(haLight(z.n4_group)?`Home Assistant light ${haLight(z.n4_group)}`:`N4 group “${z.n4_group}”`):null,z.zone_id?'Lutron zone '+z.zone_id:null,isDirect(z)?'Direct Zigbee':null,fixtureText(lz)||null].filter(Boolean).join(' · ');if(sub)body.append(el('p','zone-sub',sub));
-    const trio=el('div','trio flow');trio.append(lutronSide(z.lutron),el('span','flow-arrow','→'),sentSide(z.sent,elapsed),el('span','flow-arrow','→'),lampSide(z.lamp,elapsed,z.output));body.append(levelRail(z),trio,showBlock(z,current,observed),checkList(checks));
+    const trio=el('div','trio flow');trio.append(lutronSide(z.lutron),el('span','flow-arrow','→'),sentSide(z.sent,elapsed),el('span','flow-arrow','→'),lampSide(z.lamp,elapsed,z.output));body.append(levelRail(z),trio,showBlock(z,current,observed),checkList(z.disabled===true?rawChecks:checks));if(Number.isInteger(z.zone_id)&&z.driver!=='app')body.append(disableButton(z,title));
     card.append(sm,body);card.open=openLamps.has(key);card.addEventListener('toggle',()=>{if(card.open)openLamps.add(key);else openLamps.delete(key)});cards.push(card)}
   $('zones').replaceChildren(...(cards.length?cards:[emptyState('No rooms yet','The bridge has no Lutron zones mapped. Map your first zone to see it here.','Open Zone mapping',()=>goTo('settings','mapping-card'))]));
   const stats=lampSummary();

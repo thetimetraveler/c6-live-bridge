@@ -1,3 +1,7 @@
+## 0.30.0
+
+- Disable a bridged bulb. Each lamp card has **Disable this bulb**, for a bulb that is unplugged for a while. The bridge then records Lutron commands for that zone but sends nothing to the bulb and no lamp report to Lutron, and stops retrying it. The card shows **Disabled**. **Enable this bulb** sends the latest Lutron command and resumes reports. The setting is kept by the gateway across restarts and needs gateway firmware that supports it.
+
 ## 0.29.0
 
 - Home Assistant lights as Lutron zones. A zone in the mapping whose group is `ha:light.<name>` drives that Home Assistant light in place of a Ketra lamp: level, colour, white temperature and fade. Lutron sees a Ketra lamp and gets its report once Home Assistant accepts the change. A tunable-white bulb shows the nearest white for a colour. One zone drives one light; use a Home Assistant light group for several bulbs.

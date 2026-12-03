@@ -719,6 +719,15 @@ class AddonTests(unittest.TestCase):
         self.assertEqual((method,path,json.loads(forwarded),ctype),("PUT","/api/endpoint/power",{"enabled":False},"application/json"))
         self.assertEqual(self.panel.next_poll,0)
 
+    def test_disabled_zone_list_is_exact_and_forwarded(self):
+        for value in ({"zone_ids":"31467"},{"zone_ids":[31467,31467]},{"zone_ids":[70000]},{"zone_ids":[True]},
+                      {"zone_ids":[1],"extra":1},[31467],{"zone_ids":[1.0]}):
+            self.assertEqual(self.json_request("PUT","/api/zones/disabled",value)[0],400)
+        self.assertEqual(self.gateway.calls,[])
+        self.assertEqual(self.json_request("PUT","/api/zones/disabled",{"zone_ids":[31467]})[0],200)
+        method,path,forwarded,ctype=self.gateway.calls[-1]
+        self.assertEqual((method,path,json.loads(forwarded),ctype),("PUT","/api/zones/disabled",{"zone_ids":[31467]},"application/json"))
+
     def test_safety_clear_requires_the_exact_confirmation(self):
         for value in [{},{"confirm":"yes"},{"confirm":"clear-r1-latch","force":True},b"clear-r1-latch"]:
             self.assertEqual(self.json_request("POST","/api/endpoint/safety/clear",value)[0],400)
@@ -1217,6 +1226,13 @@ class ZoneSummaryTests(unittest.TestCase):
 
     def statuses(self,summary):
         return {c["key"]:c["status"] for c in summary["checks"]}
+
+    def test_disabled_zone_is_not_reported_as_out_of_sync(self):
+        zone=dict(bridged(0,color={"cct":2700}),disabled=True)
+        s=app.zone_summary(zone,self.program(False),10,at(14,28),light("on",128,2700),100_000)
+        self.assertEqual((s["disabled"],s["verdict"]["tone"],[c["key"] for c in s["checks"]]),(True,"info",["disabled"]))
+        self.assertIn("Disabled",s["verdict"]["title"])
+        self.assertFalse(app.zone_summary(bridged(5000),self.program(False),10,at(14,28),light("on",128,2700),100_000)["disabled"])
 
     def test_small_differences_count_as_in_sync(self):
         # Within 2 points of brightness and 10 mired of colour is in sync; beyond is flagged.

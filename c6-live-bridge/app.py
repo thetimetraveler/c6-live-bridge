@@ -24,6 +24,7 @@ from ccx_events import CcxEventPublisher, CcxFeed
 from cca import CcaError, CcaService, MAX_BODY as MAX_CCA_BODY, MAX_NODE_IMAGE
 from cca_mqtt import CcaMqtt
 import n4_fallback
+import ha_lights
 
 LOG = logging.getLogger("c6-management")
 MAX_RESPONSE = 1_048_576
@@ -2238,6 +2239,9 @@ def main():
     gateway.on_response, gateway.on_failure = fallback.gateway_response, fallback.gateway_failure
     ccx.cca = cca
     panel.cca = cca
+    # Zones the gateway maps to a Home Assistant light (group "ha:<entity_id>").
+    lights = ha_lights.HaLights(gateway, ha) if supervisor_token else None
+    ccx.ha_lights = lights
     panel.sidecar.feed = ccx
     server = Server(("0.0.0.0", 8099), panel, ha, ccx)
     threading.Thread(target=panel.run_event_archive, name="event-archive", daemon=True).start()
@@ -2247,6 +2251,7 @@ def main():
     if cca_mqtt:
         cca_mqtt.start()
     cca.start()
+    if lights: lights.start()
     ccx.start()
     if bridge: bridge.start()
     fallback.start()
@@ -2262,6 +2267,7 @@ def main():
         panel.stop.set()
         fallback.close()
         ccx.stop()
+        if lights: lights.stop()
         cca.stop()
         if bridge: bridge.stop()
         if cca_mqtt:

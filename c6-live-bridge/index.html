@@ -1660,7 +1660,7 @@ function zonesView(data,receivedAt){if(data!==lastZones||receivedAt!==undefined)
     name.append(el('span','lamp-state',v.title+(delta&&!v.title.includes('Lutron shows')?' · '+delta:'')));{const last=lastCommandText(z,elapsed,timed),tr=zoneTrace(z.zone)??timed?.get(z.zone)?.g?.trace??null;if(last){if(tr){const b=el('button','plain inline lamp-last',last+' ›');b.type='button';b.setAttribute('aria-label',`${last}: show this command in Activity`);b.onclick=e=>{e.preventDefault?.();e.stopPropagation?.();openTrace(tr,z.zone)};name.append(b)}else name.append(el('span','lamp-last',last))}}sm.append(bulb(zoneLight(z),true),name,lampRowLevel(z,observed));
     const rawChecks=Array.isArray(z.checks)?z.checks.filter(c=>c&&typeof c==='object'):[];
     const checks=z.driver==='app'?rawChecks:!current?[{status:'unknown',title:'Current comparison unavailable',detail:'Gateway monitoring is delayed or unavailable.'}]:observed&&!(z.verdict?.tone==='good'&&v.tone!=='good')?rawChecks:staleChecks(z,rawChecks);
-    const body=el('div','lamp-body'),sub=[z.n4_group?`N4 group “${z.n4_group}”`:null,z.zone_id?'Lutron zone '+z.zone_id:null,isDirect(z)?'Direct Zigbee':null,fixtureText(lz)||null].filter(Boolean).join(' · ');if(sub)body.append(el('p','zone-sub',sub));
+    const body=el('div','lamp-body'),sub=[z.n4_group?(haLight(z.n4_group)?`Home Assistant light ${haLight(z.n4_group)}`:`N4 group “${z.n4_group}”`):null,z.zone_id?'Lutron zone '+z.zone_id:null,isDirect(z)?'Direct Zigbee':null,fixtureText(lz)||null].filter(Boolean).join(' · ');if(sub)body.append(el('p','zone-sub',sub));
     const trio=el('div','trio flow');trio.append(lutronSide(z.lutron),el('span','flow-arrow','→'),sentSide(z.sent,elapsed),el('span','flow-arrow','→'),lampSide(z.lamp,elapsed,z.output));body.append(levelRail(z),trio,showBlock(z,current,observed),checkList(checks));
     card.append(sm,body);card.open=openLamps.has(key);card.addEventListener('toggle',()=>{if(card.open)openLamps.add(key);else openLamps.delete(key)});cards.push(card)}
   $('zones').replaceChildren(...(cards.length?cards:[emptyState('No rooms yet','The bridge has no Lutron zones mapped. Map your first zone to see it here.','Open Zone mapping',()=>goTo('settings','mapping-card'))]));
@@ -2117,7 +2117,7 @@ $('ccx-save-rules').onclick=async()=>{const {rules,errors}=ccxRulePayload();if(!
   catch(e){$('ccx-rules-note').textContent='Rules not applied: '+e.message}finally{ccxRulesChanged()}};
 let configAutoPoll=true,configPollAfter=0,configMatch=null,configBase=null,draftFrom=null,draftZones=[],jsonError='';
 function configPill(text,tone){$('config-pill').className='pill '+tone;$('config-pill').textContent=text}
-const ZONE_FIELDS=[['zone_id','e.g. 1','numeric'],['name','Name',''],['n4_group','Group ID',''],['serial','Lutron serial',''],['warm_dim_curve','Optional','']];
+const ZONE_FIELDS=[['zone_id','e.g. 1','numeric'],['name','Name',''],['n4_group','Group ID, or ha:light.name',''],['serial','Lutron serial',''],['warm_dim_curve','Optional','']];
 const clone=v=>v===undefined?undefined:JSON.parse(JSON.stringify(v));
 function fieldText(v){return v===undefined||v===null?'':typeof v==='string'?v:JSON.stringify(v)}
 function parseField(key,text,orig){const t=text.trim();if(t==='')return undefined;if(key==='zone_id'||key==='n4_group')return /^-?\d+$/.test(t)?Number(t):t;if(key==='warm_dim_curve'&&typeof orig!=='string'){try{return JSON.parse(t)}catch{return t}}return key==='name'?text:t}
@@ -2126,14 +2126,16 @@ function setDraft(c){draftFrom={generation:c.generation,hash:c.hash,zones:clone(
 function draftList(){return draftZones.map(r=>r.z)}
 function isDirty(){return !!draftFrom&&(!!jsonError||JSON.stringify(draftList())!==JSON.stringify(draftFrom.zones))}
 function draftStale(){return !!draftFrom&&!!configBase&&(draftFrom.generation!==configBase.generation||draftFrom.hash!==configBase.hash)}
-function zoneErrors(){const errs=[],seen=new Set();draftZones.forEach((r,i)=>{const id=r.z.zone_id;if(!Number.isInteger(id)||id<0)errs.push([r,`Row ${i+1}: zone ID must be a whole number.`]);else if(seen.has(id))errs.push([r,`Zone ID ${id} is used more than once.`]);else seen.add(id)});return errs}
+function zoneErrors(){const errs=[],seen=new Set();draftZones.forEach((r,i)=>{const id=r.z.zone_id;if(!Number.isInteger(id)||id<0)errs.push([r,`Row ${i+1}: zone ID must be a whole number.`]);else if(seen.has(id))errs.push([r,`Zone ID ${id} is used more than once.`]);else seen.add(id);const g=r.z.n4_group;if(typeof g==='string'&&g.startsWith('ha:')&&!haLight(g))errs.push([r,`Row ${i+1}: a Home Assistant target is written ha:light.name, using the light's entity ID.`])});return errs}
+/* A zone whose group is ha:<entity_id> drives that Home Assistant light; there is no Ketra lamp behind it. */
+function haLight(g){const m=typeof g==='string'&&/^ha:(light\.[a-z0-9_]+)$/.exec(g);return m?m[1]:null}
 /* Zone mapping: one text row per zone; Edit opens a side sheet with labelled fields. The draft is still applied as one change. */
-const ZONE_LABELS={zone_id:'Zone ID',name:'Name',n4_group:'Ketra hub (N4) group',serial:'Lutron serial',warm_dim_curve:'Warm-dim curve'};
+const ZONE_LABELS={zone_id:'Zone ID',name:'Name',n4_group:'Ketra hub (N4) group, or ha: and a Home Assistant light',serial:'Lutron serial',warm_dim_curve:'Warm-dim curve'};
 let zoneEditing=null;
 function zoneChanged(r){return !r.orig||ZONE_FIELDS.some(([k])=>JSON.stringify(r.z[k])!==JSON.stringify(r.orig[k]))}
 function renderZones(){const locked=configBase?.editable===false,bad=new Set(zoneErrors().map(e=>e[0]));const rows=draftZones.map((r,i)=>{const z=r.z,row=el('div','zrow'+(bad.has(r)?' invalid':zoneChanged(r)?' changed':'')),t=el('div');
-    t.append(el('strong','',z.name||`Unnamed zone`),el('span','zmeta',[`Zone ${fieldText(z.zone_id)||'—'}`,z.n4_group!==undefined?`hub group ${fieldText(z.n4_group)}`:null,z.serial!==undefined?`serial ${fieldText(z.serial)}`:null,z.warm_dim_curve!==undefined?`warm-dim ${fieldText(z.warm_dim_curve)}`:null].filter(Boolean).join(' · ')));
-    const hc=el('span','zha');hc.hidden=!haData;r.haCell=hc;t.append(hc);if(bad.has(r)||zoneChanged(r))t.append(el('span','zstate',bad.has(r)?'Check the zone ID':!r.orig?'New · not applied yet':'Edited · not applied yet'));
+    t.append(el('strong','',z.name||`Unnamed zone`),el('span','zmeta',[`Zone ${fieldText(z.zone_id)||'—'}`,z.n4_group!==undefined?(haLight(z.n4_group)?`Home Assistant ${haLight(z.n4_group)}`:`hub group ${fieldText(z.n4_group)}`):null,z.serial!==undefined?`serial ${fieldText(z.serial)}`:null,z.warm_dim_curve!==undefined?`warm-dim ${fieldText(z.warm_dim_curve)}`:null].filter(Boolean).join(' · ')));
+    const hc=el('span','zha');hc.hidden=!haData;r.haCell=hc;t.append(hc);if(bad.has(r)||zoneChanged(r))t.append(el('span','zstate',bad.has(r)?'Check this zone':!r.orig?'New · not applied yet':'Edited · not applied yet'));
     const b=el('button','secondary',locked?'View':'Edit');b.type='button';b.setAttribute('aria-label',`${locked?'View':'Edit'} ${z.name||'zone '+(i+1)}`);b.onclick=()=>openZoneSheet(r);row.append(t,b);return row});
   if(!rows.length)rows.push(el('p','empty-state','No zones mapped yet. Select Add zone to create one.'));
   $('zone-rows').replaceChildren(...rows);$('add-zone').disabled=locked;editorChanged(true)}

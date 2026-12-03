@@ -455,6 +455,8 @@ def clean_zone(zone):
     zone_id, group, curve, serial = zone.get("zone_id"), zone.get("n4_group"), zone.get("warm_dim_curve"), zone.get("serial")
     if type(zone_id) is not int or not 0 < zone_id <= 65535 or not isinstance(group, str) or not group.strip() or len(group) > 127:
         return None
+    if group.startswith("ha:"):  # a Home Assistant light (ha_lights.py); the N4 hub has no such group
+        return None
     return {"zone_id": zone_id, "name": zone["name"][:64] if isinstance(zone.get("name"), str) and zone["name"] else f"Zone {zone_id}",
             "n4_group": group.strip(), "serial": serial if type(serial) is int and 0 < serial <= 0xffffffff else 0,
             "warm_dim_curve": curve if type(curve) is int and (curve in range(5) or curve == WARM_DIM_NONE) else WARM_DIM_NONE}

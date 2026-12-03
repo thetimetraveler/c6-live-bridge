@@ -125,6 +125,7 @@ class CcxFeed:
     def __init__(self, gateway, publisher=None, capacity=2048):
         self.gateway, self.publisher = gateway, publisher
         self.cca = None
+        self.ha_lights = None
         self.events = deque(maxlen=capacity)
         self.lock = threading.Lock()
         self.lifecycle_lock = threading.Lock()
@@ -301,6 +302,8 @@ class CcxFeed:
                 elif name == "cca_events" and data and self.cca:
                     self.cca.accept_events(json.loads("\n".join(data)), require_baseline=cca_first)
                     cca_first = False
+                elif name == "zone_commands" and data and self.ha_lights:
+                    self.ha_lights.accept(json.loads("\n".join(data)))
                 name, data, size = "message", [], 0
             elif line.startswith("event:"):
                 name = line[6:].lstrip()

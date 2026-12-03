@@ -10,7 +10,7 @@ The dashboard targets one-second live refreshes and shows a topology strip from 
 
 ## Home Assistant data
 
-The add-on requests read-only Home Assistant API access (`homeassistant_api`). Through the Supervisor it renders one fixed template that lists the lights of the integrations in `lutron_integrations` (default `lutron_caseta` and `lutron`), with their Lutron zone ID, device serial number, name, area and current state, plus `sun.sun` sunrise and sunset and the Home Assistant time zone. Results are cached for 15 seconds. The Supervisor token never reaches the browser, and no request data is ever placed in the template.
+The add-on uses Home Assistant API access (`homeassistant_api`). It makes one kind of change: for a zone whose mapping group is `ha:light.<name>`, it calls `light.turn_on` or `light.turn_off` on that light (see "Home Assistant lights as Lutron zones" below). Everything else is read-only. Through the Supervisor it renders one fixed template that lists the lights of the integrations in `lutron_integrations` (default `lutron_caseta` and `lutron`), with their Lutron zone ID, device serial number, name, area and current state, plus `sun.sun` sunrise and sunset and the Home Assistant time zone. Results are cached for 15 seconds. The Supervisor token never reaches the browser, and no request data is ever placed in the template.
 
 Zones are matched to Lutron lights by Lutron zone ID first (the `zone_id` attribute that the Lutron Caséta/RA3 integration puts on each light), then by serial number (decimal, or hex such as `0x5397FB1`), then by a unique name. Matches add names, areas, live Lutron state and a link to the device in Home Assistant across the dashboard. The mapping editor suggests known serials and can fill empty zone names. The schedule chart shades night and uses the gateway show time zone for "Now" when available. Without API access the dashboard works as before.
 
@@ -26,6 +26,17 @@ and report counters are independent and can wrap. Endpoint time is endpoint
 uptime; the event's original `ts_ms` remains gateway uptime. A sent report
 establishes local send success, not acceptance or displayed state in Lutron.
 The cache and seven-day archive preserve new fields without extra polling.
+
+## Home Assistant lights as Lutron zones
+
+A zone in the mapping whose group is `ha:light.<name>` has no Ketra lamp. Lutron still sees a Ketra lamp for that zone (the gateway presents it as usual), and the add-on drives the named Home Assistant light instead:
+
+- The gateway pushes the zone's latest command on the live feed (`event: zone_commands`). The add-on waits out the command's delay, then calls `light.turn_on` with brightness, `xy_color` or `color_temp_kelvin` and the fade as `transition`, or `light.turn_off` at level 0.
+- A light without a colour mode (a tunable-white bulb) gets the nearest white temperature for a colour, limited to the light's own range. A colour sent while the zone is off is kept and joins the next turn-on. Vibrancy is not used.
+- When Home Assistant accepts the call, the add-on posts `POST /api/zones/applied` to the gateway, which releases the lamp report to Lutron. A failed call is tried three times and then dropped without a report.
+- One zone drives one entity. For several bulbs, make a light group in Home Assistant and map the zone to the group.
+- The N4 fallback never drives these zones. A change made to the bulb from Home Assistant is not sent to Lutron.
+- Needs gateway firmware with the `zone_commands` feed frame; older firmware ignores the mapping prefix and treats the group as an N4 group name.
 
 - `GET /api/status`, `/api/devices`
 - `GET /api/events?after=N`

@@ -657,6 +657,8 @@ class CacheTests(FallbackCase):
         self.assertEqual(rows, [OFFICE])
         self.assertEqual(n4.clean_zone({"zone_id": 7, "n4_group": "g"}),
                          {"zone_id": 7, "name": "Zone 7", "n4_group": "g", "serial": 0, "warm_dim_curve": n4.WARM_DIM_NONE})
+        # A zone that drives a Home Assistant light has no N4 group to fall back to.
+        self.assertIsNone(n4.clean_zone({"zone_id": 8, "n4_group": "ha:light.office_hue"}))
 
     def test_corrupt_cache_starts_empty(self):
         self.path.write_text("{not json")

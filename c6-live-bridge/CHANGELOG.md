@@ -1,3 +1,9 @@
+## 0.29.0
+
+- Home Assistant lights as Lutron zones. A zone in the mapping whose group is `ha:light.<name>` drives that Home Assistant light in place of a Ketra lamp: level, colour, white temperature and fade. Lutron sees a Ketra lamp and gets its report once Home Assistant accepts the change. A tunable-white bulb shows the nearest white for a colour. One zone drives one light; use a Home Assistant light group for several bulbs.
+- This is the first time the app changes anything in Home Assistant: `light.turn_on` and `light.turn_off` on lights you map this way, and nothing else.
+- Needs gateway firmware that sends zone commands on the live feed. The N4 fallback leaves these zones alone.
+
 ## 0.28.0
 
 - CCA node health. With show sensors on, a **CCX Bridge CCA node** device carries link, uptime, last reset, lowest free heap, link reads failed at the gateway, restarts seen by the gateway and whether the radio is present. They come from the `cca` section of the gateway's `/api/status`, which needs updated gateway firmware; an older gateway shows none of them. Uptime, last reset and lowest heap appear once the node's current boot has answered the gateway's health request. This update requires no node firmware change.

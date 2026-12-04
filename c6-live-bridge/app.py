@@ -126,7 +126,8 @@ def validate_ccx_rules(payload):
         allowed = {"type", "target_zone", "level"} | ({"show_id"} if action["type"] == "select_show" else set())
         if set(action) - allowed or type(action.get("target_zone")) is not int or not 0 <= action["target_zone"] <= 65535:
             raise ValueError("invalid CCX target zone")
-        if action["type"] == "select_show" and (type(action.get("show_id")) is not int or not 1 <= action["show_id"] <= 0xffffffff):
+        if action["type"] == "select_show" and (type(action.get("show_id")) is not int or not 0 <= action["show_id"] <= 0xffffffff
+                                                 or (action["show_id"] == 0 and "level" not in action)):
             raise ValueError("invalid CCX show ID")
         if action["type"] == "set_level" and "level" not in action:
             raise ValueError("set level requires a level")

@@ -1,3 +1,7 @@
+## 0.30.1
+
+- Save gateway rules that select Show 0 with a level, such as the touch-bar rules. The rules editor has accepted them since 0.23.0, but the app's own check still refused them, so no change to the rule list could be applied while one was installed. Show 0 without a level is still refused.
+
 ## 0.30.0
 
 - Disable a bridged bulb. Each lamp card has **Disable this bulb**, for a bulb that is unplugged for a while. The bridge then records Lutron commands for that zone but sends nothing to the bulb and no lamp report to Lutron, and stops retrying it. The card shows **Disabled**. **Enable this bulb** sends the latest Lutron command and resumes reports. The setting is kept by the gateway across restarts and needs gateway firmware that supports it.

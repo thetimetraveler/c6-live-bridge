@@ -394,6 +394,8 @@ class RulesTests(unittest.TestCase):
              "action": {"type": "set_level", "target_zone": 38138, "level": 0}},
             {"id": "show", "enabled": False, "match": {"message_type": 3},
              "action": {"type": "select_show", "target_zone": 38138, "show_id": 31779}},
+            {"id": "touchbar", "enabled": True, "match": {"serial": 71861683, "kind": "ccx.local_level"},
+             "action": {"type": "select_show", "target_zone": 30861, "level": "event", "show_id": 0}},
         ]}
         self.assertEqual(app.validate_ccx_rules(rules), rules)
         for action in ({"type": "set_level", "target_zone": 38138},

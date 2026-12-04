@@ -1019,7 +1019,7 @@ class ShowCollectorTests(unittest.TestCase):
         self.assertEqual((state["lighting_output"],state["zigbee_member_link"]),("n4","offline"))
 
     HEALTH_STATUS={"gateway_uptime_ms":407405,"endpoint_online":True,"thread_role":2,"uart_framing_errors":13,
-        "diagnostics":{"reset_reason":1,"heap_largest":31744},
+        "diagnostics":{"reset_reason":1,"heap_free":52828,"heap_largest":31744},
         "endpoint_health":{"present":True,"uptime_ms":422365,"reset_reason":4,"link_rx_crc":0},
         "endpoint_safety":{"present":True,"phase":"attached","faults":0,"router_count":18},
         "passive_touchbar":{"online":True,"bad_crc":0,"sidecar_health":{"reset_reason":14,"uptime_ms":5404532}},
@@ -1071,7 +1071,7 @@ class ShowCollectorTests(unittest.TestCase):
         with patch("app.time.monotonic",return_value=5000.0):
             self.collect();self.collect();self.mqtt.messages.clear();self.sensors.step()
         configs={c[0]:json.loads(c[1]) for c in health()}
-        self.assertEqual(len(configs),21)  # one per reading in HEALTH_STATUS; the CCA node's null health is not announced
+        self.assertEqual(len(configs),22)  # one per reading in HEALTH_STATUS; the CCA node's null health is not announced
         radio=configs["homeassistant/sensor/ccx_bridge_health_cca/radio/config"]
         self.assertEqual((radio["device"]["name"],radio["device"]["via_device"]),("CCX Bridge CCA node","ccx_bridge_gateway"))
         self.assertNotIn("state_class",radio)

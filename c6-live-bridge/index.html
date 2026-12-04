@@ -1342,7 +1342,7 @@ function sceneCacheIssue(n){
   if(!n||n.scene_cache_ready!==false)return null;const c=n.scene_cache;
   if(!c||!Number.isFinite(c.not_ready_ms)||c.not_ready_ms<SCENE_CACHE_FLAG_MS)return null;
   const mins=ms=>Math.max(1,Math.round(ms/60000)),failing=(Array.isArray(n.bulbs)?n.bulbs:[]).filter(b=>b&&b.result!==0).map(b=>zoneInfo(b.zone).title);
-  const why=failing.length?`${failing.join(', ')} not answering`:(n.scene_cache_error||n.error||'').replace(/_/g,' ');
+  const why=failing.length?`${failing.join(', ')} could not be read`:(n.scene_cache_error||n.error||'').replace(/_/g,' ');
   const retry=Number.isFinite(c.retry_in_ms)&&c.retry_in_ms>0?`; next check in ${mins(c.retry_in_ms)} min`:'';
   return ['warn',`Lamp scene storage not ready for ${mins(c.not_ready_ms)} min${why?' ('+why+')':''}; scenes are sent as ordinary commands${retry}`];
 }

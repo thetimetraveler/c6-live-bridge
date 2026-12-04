@@ -60,7 +60,7 @@ if(firmwareBaseline(latestStatus)!==30||Number.isFinite(firmwareBaseline({...sta
 latestNative={scene_cache_ready:false,scene_cache_error:'inventory_unavailable',bulbs:[{zone:30861,result:5},{zone:31467,result:0}],scene_cache:{not_ready_ms:300000,retry_in_ms:0}};
 if(sceneCacheIssue(latestNative))throw Error('scene storage is not flagged before 10 minutes');
 latestNative.scene_cache={not_ready_ms:1200000,retry_in_ms:120000};{const i=sceneCacheIssue(latestNative);
-if(!i||i[0]!=='warn'||!i[1].includes('20 min')||!i[1].includes('Zone 30861 not answering')||!i[1].includes('next check in 2 min'))throw Error('stuck scene storage must name the lamp and the next check: '+i);}
+if(!i||i[0]!=='warn'||!i[1].includes('20 min')||!i[1].includes('Zone 30861 could not be read')||!i[1].includes('next check in 2 min'))throw Error('stuck scene storage must name the lamp and the next check: '+i);}
 health(status);if(!heroText().includes('Lamp scene storage not ready'))throw Error('stuck scene storage must reach the attention summary');
 if(sceneCacheIssue({...latestNative,scene_cache_ready:true})||sceneCacheIssue({}))throw Error('ready or missing scene storage is not flagged');
 latestNative=null;health(status);

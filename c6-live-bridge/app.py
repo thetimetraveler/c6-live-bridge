@@ -1609,6 +1609,7 @@ HEALTH_SENSORS = (
     # group, key, name, path into /api/status, kind
     ("gateway", "uptime", "Uptime", "gateway_uptime_ms", "uptime"),
     ("gateway", "reset_reason", "Last reset", "diagnostics.reset_reason", "reset"),
+    ("gateway", "heap_free", "Free heap", "diagnostics.heap_free", "bytes"),
     ("gateway", "heap_largest", "Largest free heap block", "diagnostics.heap_largest", "bytes"),
     ("gateway", "heap_min", "Lowest free heap", "diagnostics.heap_min", "bytes"),
     ("gateway", "network_disconnects", "Network disconnects", "diagnostics.wifi_disconnects", "count"),

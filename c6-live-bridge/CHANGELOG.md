@@ -1,3 +1,8 @@
+## 0.31.0
+
+- New sensor **Gateway Free heap**: the gateway's free internal memory right now. The gateway refuses monitoring reads when this is within a few KB of its 48 KB reserve, and before firmware `s3-sceneread-1204` it refused the lamp scene check too. The lowest-ever and largest-block sensors did not show that.
+- The scene storage warning says a lamp **could not be read**, not "not answering". The read can stop inside the gateway before anything reaches the lamp.
+
 ## 0.30.2
 
 - Fade Home Assistant bulbs like Ketra lamps. A zone command without a fade, such as one from a touch-bar rule, now reaches a bulb mapped with `ha:light.<name>` with a half-second transition instead of none, so it glides instead of jumping. A command with its own fade keeps it.

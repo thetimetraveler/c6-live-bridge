@@ -16,6 +16,10 @@ HAS_LEVEL, COLOR_CCT, COLOR_XY = 0x01, 0x02, 0x04
 ENTITY = re.compile(r"light\.[a-z0-9_]+\Z")
 COLOUR_MODES = {"xy", "hs", "rgb", "rgbw", "rgbww"}
 RETRIES, RETRY_S = 3, 1.0
+# A command without a fade (touch-bar rules send none) gets a half-second fade, the one the
+# app's N4 fallback gives Ketra lamps (TRANSITION_MS), so a Home Assistant bulb does not jump
+# where a Ketra lamp glides. A command with its own fade keeps it.
+DEFAULT_TRANSITION_MS = 500
 FIELDS = {"zone_id": 0xffff, "generation": 1 << 53, "flags": 0xff, "level_x100": 10000, "cct": 0xffff,
           "x": 10000, "y": 10000, "transition_ms": 0xffffffff, "delay_ms": 0xffffffff, "age_ms": 0xffffffff}
 
@@ -62,7 +66,7 @@ def service_call(command, state, last_level, pending=None):
     """
     attributes = state.get("attributes") if isinstance(state.get("attributes"), dict) else {}
     entity = command["entity"]
-    transition = round(command["transition_ms"] / 1000, 2)
+    transition = round((command["transition_ms"] or DEFAULT_TRANSITION_MS) / 1000, 2)
     colour = colour_data(command, attributes)
     if command["flags"] & HAS_LEVEL:
         level = command["level_x100"]

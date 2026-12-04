@@ -1,3 +1,7 @@
+## 0.30.2
+
+- Fade Home Assistant bulbs like Ketra lamps. A zone command without a fade, such as one from a touch-bar rule, now reaches a bulb mapped with `ha:light.<name>` with a half-second transition instead of none, so it glides instead of jumping. A command with its own fade keeps it.
+
 ## 0.30.1
 
 - Save gateway rules that select Show 0 with a level, such as the touch-bar rules. The rules editor has accepted them since 0.23.0, but the app's own check still refused them, so no change to the rule list could be applied while one was installed. Show 0 without a level is still refused.

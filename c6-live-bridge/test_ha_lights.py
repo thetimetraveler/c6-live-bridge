@@ -35,6 +35,11 @@ class ServiceCallTests(unittest.TestCase):
         self.assertEqual((data["brightness"], data["color_temp_kelvin"]), (1, 2700))
         self.assertNotIn("xy_color", data)
 
+    def test_command_without_a_fade_gets_the_ketra_default(self):
+        for level, service in ((5000, "turn_on"), (0, "turn_off")):
+            got, data, _, _ = service_call(command(level=level, transition_ms=0), HUE, 5000)
+            self.assertEqual((got, data["transition"]), (service, 0.5))
+
     def test_off_and_transition(self):
         service, data, level, _ = service_call(command(level=0, transition_ms=2000), HUE, 5000)
         self.assertEqual((service, data, level), ("turn_off", {"entity_id": "light.office_hue", "transition": 2.0}, 0))

@@ -1,3 +1,7 @@
+## 0.32.0
+
+- Flag low gateway memory. When the gateway's free internal memory is under 64 KB the attention summary says **Gateway memory low** with the figure, and the item opens the gateway card. Below about 48 KB the gateway stops answering status and diagnostics pages.
+
 ## 0.31.0
 
 - New sensor **Gateway Free heap**: the gateway's free internal memory right now. The gateway refuses monitoring reads when this is within a few KB of its 48 KB reserve, and before firmware `s3-sceneread-1204` it refused the lamp scene check too. The lowest-ever and largest-block sensors did not show that.

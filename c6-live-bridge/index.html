@@ -1338,6 +1338,13 @@ function plainFlag(f,board){if(f.plain)return f.plain;if(f.group==='Home Assista
    not ready, sent as ordinary commands, so flag it only once it has stayed
    not ready for 10 minutes. */
 let latestNative=null,nativeRequestedAt=0;const SCENE_CACHE_FLAG_MS=600000;
+/* Gateway internal memory. Below about 48 KB free the gateway refuses status and
+   diagnostics reads to keep what is left for lighting, so say so well before that. */
+const MEMORY_LOW_BYTES=64000;
+function memoryIssue(s){
+  const f=s?.diagnostics?.heap_free;if(!Number.isFinite(f)||f<=0||f>=MEMORY_LOW_BYTES)return null;
+  return ['warn',`Gateway memory low: ${Math.round(f/1024)} KB free`,'Below about 48 KB the gateway stops answering status and diagnostics pages. Devices → Gateway shows the readings.'];
+}
 function sceneCacheIssue(n){
   if(!n||n.scene_cache_ready!==false)return null;const c=n.scene_cache;
   if(!c||!Number.isFinite(c.not_ready_ms)||c.not_ready_ms<SCENE_CACHE_FLAG_MS)return null;
@@ -1387,7 +1394,7 @@ function endpointIssues(s){const e=endpointBoard(s),out=[];
   return out}
 /* Where each Home attention item is fixed. */
 function issueLink(t,out){t=String(t);
-  if(/network/i.test(t))return ['devices','dev-gateway','Gateway'];
+  if(/network|Gateway memory/i.test(t))return ['devices','dev-gateway','Gateway'];
   if(/Zigbee node|member link/i.test(t))return ['devices','zigbee-node-card','Zigbee node'];
   if(/mapping/i.test(t))return ['settings','mapping-card','Zone mapping'];
   if(/Programming|scene storage/i.test(t))return ['automation','sync-card','Lutron programming'];
@@ -1458,6 +1465,7 @@ function health(s,receivedAt){if(s!==latestStatus||receivedAt!==undefined){lates
   if(out.kind==='direct'&&held)issues.push(['bad','Lighting output held: direct Zigbee output is not admitted']);else if(out.kind==='unknown')issues.push(['warn','Lighting output backend not recognised']);
   if(zl?.enabled&&zl.tone!=='good')issues.push(['warn','Zigbee member link not responding']);
   const sceneIssue=sceneCacheIssue(latestNative);if(sceneIssue)issues.push(sceneIssue);
+  const memIssue=memoryIssue(s);if(memIssue)issues.push(memIssue);
   // A held output already explains every lamp; repeating it per lamp adds nothing.
   if(!held&&(lampStats.lamps.length||lastDevices?.zones?.length)){if(!lampStats.current)issues.push(['warn','Lamp comparisons unavailable']);else if(lampStats.issues.length){const i=lampStats.assessed.findIndex(v=>['bad','warn'].includes(v.tone));issues.push([lampStats.assessed[i].tone,lampStats.issues.length===1?`${lampStats.lamps[i].name||'Lamp'}: ${lampStats.assessed[i].title}`:`${lampStats.issues.length} lamps need attention`,'Lutron is the reference: set the level again from Lutron to bring a lamp back in line. Open the lamp below for details.'])}else{const stale=lampStats.assessed.filter(v=>/^No recent/.test(v.title)).length;if(stale)issues.push(['warn',`${stale} lamp${stale===1?' has':'s have'} not reported recently`,isDirect(lampStats.lamps[0])?'Check Settings → Ketra lamps for unreachable lamps.':'Check that the N4 hub is reporting.'])}}
   /* Mapping is already its own line above; other programming steps that need a look join the summary. */

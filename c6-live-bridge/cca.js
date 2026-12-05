@@ -347,41 +347,47 @@ var CCAUI = (() => {
     e.raw_hex.match(/../g).map(v => Number.parseInt(v,16)) : null;
   const sameBurst = (a, e, ms) => Number.isInteger(e.at_ms) && Number.isInteger(a.at_ms) && e.node_boot_id === a.node_boot_id &&
     e.at_ms >= a.at_ms && e.at_ms - a.at_ms <= ms;
-  // One row per event. Copies of a frame heard within two seconds fold into one row, a damaged copy joins the
-  // row before it, and an acknowledgement joins the command it answers. Every frame stays in the row's detail.
+  // One row per event. Copies of a frame fold into the sender's latest row while they keep arriving (a sensor
+  // spreads its own copies over about five seconds), a damaged copy joins the row before it, and an
+  // acknowledgement joins the command it answers. Every frame stays in the row's detail.
   const damagedText = 'Damaged frame (failed its check)';
   function groupEvents(list) {
-    const groups = []; let open = null, command = null, previousId = null;
+    const groups = [], latest = new Map(); let open = null, command = null, previousId = null;
+    const forget = () => { open = null; command = null; latest.clear(); };
     for (const e of list) {
       const packet = packetView(e), bytes = packet && typeof CCAProtocol !== 'undefined' && CCAProtocol.describeFrame ? frameBytes(e) : null;
-      if (previousId !== null && e.id !== previousId + 1) { open = null; command = null; }
+      if (previousId !== null && e.id !== previousId + 1) forget();
       previousId = e.id;
-      if (!bytes) { groups.push({frames:[{e,packet}]}); open = null; command = null; continue; }
-      const ack = packet.category === 'ACK', last = open?.frames.at(-1).e;
-      if (e.crc_valid === false && !ack) {
-        if (open && sameBurst(last, e, 2000)) { open.frames.push({e,packet}); open.damaged++; }
-        else if (groups.at(-1)?.text === damagedText && sameBurst(groups.at(-1).frames.at(-1).e, e, 2000)) groups.at(-1).frames.push({e,packet});
-        else { groups.push({frames:[{e,packet}], text:damagedText, damaged:0}); open = null; }
-        command = null; continue;
+      if (!bytes && !(packet && e.truncated)) { groups.push({frames:[{e,packet}]}); forget(); continue; }
+      const ack = packet.category === 'ACK';
+      if (!bytes || (e.crc_valid === false && !ack)) {
+        // A damaged copy whose serial survived joins that device's event; otherwise the row before it.
+        const before = groups.at(-1), named = bytes?.length >= 6 ? latest.get('cca.rx:' + (((bytes[2] << 24) | (bytes[3] << 16) | (bytes[4] << 8) | bytes[5]) >>> 0)) : null;
+        const owner = named && sameBurst(named.frames.at(-1).e, e, 6000) ? named : open;
+        if (owner && sameBurst(owner.frames.at(-1).e, e, owner === named ? 6000 : 2000)) { owner.frames.push({e,packet}); owner.damaged++; }
+        else if (before?.text === damagedText && sameBurst(before.frames.at(-1).e, e, 2000)) before.frames.push({e,packet});
+        else groups.push({frames:[{e,packet}], text:damagedText, damaged:0});
+        continue;
       }
       const said = CCAProtocol.describeFrame(ack ? bytes.slice(0,5) : bytes, ack && command && sameBurst(command.e, e, 1000) ? command.bytes : undefined, frameNames);
       if (ack) {
         const answer = packet.poll_answer ? 'Poll answer ' + packet.poll_answer : said.text;
-        if (open && open.from !== 'device' && sameBurst(last, e, 1000)) { open.frames.push({e,packet}); if (!open.answers.includes(answer)) open.answers.push(answer); }
-        else { groups.push({frames:[{e,packet}], text:answer, answers:[], damaged:0}); open = null; }
+        if (command && sameBurst(command.e, e, 1000)) { command.group.frames.push({e,packet}); if (!command.group.answers.includes(answer)) command.group.answers.push(answer); }
+        else groups.push({frames:[{e,packet}], text:answer, answers:[], damaged:0});
         continue;
       }
-      command = said.from === 'processor' ? {e, bytes} : null;
-      const text = (e.kind === 'cca.tx' ? 'Sent by this node: ' : '') + said.text;
-      if (!open || open.text !== text || !sameBurst(last, e, 2000)) {
-        open = {frames:[], text, from:e.kind === 'cca.rx' ? said.from : 'node', own:0, repeats:0, answers:[], damaged:0};
+      const text = (e.kind === 'cca.tx' ? 'Sent by this node: ' : '') + said.text, sender = e.kind + ':' + (said.serial ?? text);
+      let group = latest.get(sender);
+      if (!group || group.text !== text || !sameBurst(group.frames.at(-1).e, e, said.from === 'device' ? 6000 : 2000)) {
+        group = {frames:[], text, from:e.kind === 'cca.rx' ? said.from : 'node', own:0, repeats:0, answers:[], damaged:0};
         // A damaged first copy belongs to the event that follows it.
         const before = groups.at(-1);
-        if (before?.text === damagedText && sameBurst(before.frames[0].e, e, 2000)) { groups.pop(); open.frames.push(...before.frames); open.damaged = before.frames.length; }
-        groups.push(open);
+        if (before?.text === damagedText && sameBurst(before.frames[0].e, e, 2000)) { groups.pop(); group.frames.push(...before.frames); group.damaged = before.frames.length; }
+        groups.push(group); latest.set(sender, group);
       }
-      open.frames.push({e,packet});
-      if (said.repeated) open.repeats++; else open.own++;
+      group.frames.push({e,packet}); open = group;
+      if (said.repeated) group.repeats++; else group.own++;
+      command = said.from === 'processor' ? {e, bytes, group} : command && sameBurst(command.e, e, 1000) ? command : null;
     }
     return groups;
   }

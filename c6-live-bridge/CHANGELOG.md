@@ -1,3 +1,7 @@
+## 0.33.1
+
+- CCA packets: two sensors reporting at the same moment no longer split each other's event into several rows, and a sensor's later copies (it spreads them over about five seconds) stay in its row. A damaged copy joins the device its serial number names. A truncated frame is shown as damaged.
+
 ## 0.33.0
 
 - CCA packets in plain language. Each row of **Activity → CCA packets** now says what happened: which sensor reported occupied or vacant and whether it was a change or a periodic status, which Pico button was pressed, and what level the processor sent to which device or zone, with the fade time. The row starts with the clock time the app received it.

@@ -569,7 +569,7 @@ pre-CRC frame; the TDMA scheduler sets its sequence byte on transmission.
 
 Activity shows received frames, local transmit attempts and correlated command
 stages. Received and transmitted frames are shown one row per event, in plain
-language: copies of a frame within two seconds fold together, counted as sent
+language: copies of a frame fold into the sender's latest row, counted as sent
 by the device or repeated by the processor, and a short acknowledgement joins
 the command before it. Names come from the CCA targets, then Home Assistant's
 Lutron data. `sequence_finished` means the local sequence ended; it does not confirm

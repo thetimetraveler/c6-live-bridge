@@ -307,6 +307,25 @@ assert.doesNotMatch(text(get('events')),/Poll answer level=/,'cursor advance wit
   get('events-filter').value='shade'; get('events-filter').dispatch('input');
   assert.equal(get('events').children.length,1,'names in the line are searchable');
   get('events-filter').value=''; get('events-filter').dispatch('input');
+  // Two sensors reporting at once interleave; each stays one row, and a spread-out copy still joins its event.
+  const vacant = (serial, seq) => `88${seq}${serial}210e0400020600${serial}004701ff000000`;
+  t.eventView({boot_id:302,cursor:7,stream:{state:'online'},events:[rx(1,1000,vacant('deadbeef','00')), rx(2,1010,vacant('deadbeef','01')),
+    rx(3,1500,vacant('0a0b0c0d','00')), rx(4,3400,vacant('deadbeef','00')), rx(5,3500,vacant('0a0b0c0d','01')),
+    rx(6,8000,vacant('deadbeef','00')), rx(7,15000,vacant('deadbeef','00'))]});
+  const mixed = get('events').children.map(d => d.children[0].textContent).reverse();
+  assert.equal(mixed.length,3);
+  assert.match(mixed[0],/Device DEADBEEF: vacant \(state change\) · 3 from the device, 1 repeated by the processor/);
+  assert.match(mixed[1],/Device 0A0B0C0D: vacant \(state change\) · 1 from the device, 1 repeated by the processor/);
+  assert.match(mixed[2],/Device DEADBEEF: vacant \(state change\) · 1 from the device, no processor repeat heard/,'a copy long after the event is a new row');
+  // A damaged copy goes to the device its serial names, not to whichever row came last; a truncated frame counts as damaged.
+  t.eventView({boot_id:304,cursor:4,stream:{state:'online'},events:[rx(1,1000,vacant('deadbeef','00')), rx(2,1500,vacant('0a0b0c0d','00')),
+    rx(3,1600,vacant('deadbeef','00').replace('0600','0700'),{crc_valid:false}), rx(4,1700,'88',{truncated:true,crc_valid:false})]});
+  const owned = get('events').children.map(d => d.children[0].textContent).reverse();
+  assert.equal(owned.length,2);
+  assert.match(owned[0],/Device DEADBEEF: vacant .* · 1 damaged/); assert.match(owned[1],/Device 0A0B0C0D: vacant .* · 1 damaged/);
+  // An acknowledgement still reaches its command when a sensor frame arrives between them.
+  t.eventView({boot_id:303,cursor:3,stream:{state:'online'},events:[rx(1,9000,level('01')), rx(2,9050,vacant('0a0b0c0d','00')), rx(3,9100,'060dafef9c',{crc_valid:false})]});
+  assert.match(text(get('events')),/go to 66\.7% over 30 s · Acknowledged by the device at link 37: now at 69%/);
   // A missing event between a command and an acknowledgement ends the pairing.
   t.eventView({boot_id:301,cursor:3,stream:{state:'online'},events:[rx(1,9000,level('01')), rx(3,9100,'060dafef9c',{crc_valid:false})]});
   assert.doesNotMatch(text(get('events')),/Acknowledged by/);

@@ -568,7 +568,11 @@ native JSON commands, including OTA commands. Raw commands accept a complete
 pre-CRC frame; the TDMA scheduler sets its sequence byte on transmission.
 
 Activity shows received frames, local transmit attempts and correlated command
-stages. `sequence_finished` means the local sequence ended; it does not confirm
+stages. Received and transmitted frames are shown one row per event, in plain
+language: copies of a frame within two seconds fold together, counted as sent
+by the device or repeated by the processor, and a short acknowledgement joins
+the command before it. Names come from the CCA targets, then Home Assistant's
+Lutron data. `sequence_finished` means the local sequence ended; it does not confirm
 that a Lutron device received or applied it. Gaps remain visible when a bounded
 history overflows or a connection restarts. The existing CCX SSE connection
 carries CCA events too; opening this tab does not create another gateway feed.

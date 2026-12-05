@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url';
 const addonRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sourceRoot = path.resolve(process.argv[2] || path.join(addonRoot, '..'));
 const esbuild = createRequire(path.join(sourceRoot, 'package.json'))('esbuild');
-const entry = 'export { describeShortAck, identifyPacket, parseFieldValue } from "./protocol/protocol-ui.ts";';
+const entry = 'export { describeShortAck, identifyPacket, parseFieldValue } from "./protocol/protocol-ui.ts";\n' +
+  'export { describeFrame } from "./protocol/cca-describe.ts";';
 const result = await esbuild.build({
   absWorkingDir: sourceRoot,
   stdin: { contents: entry, resolveDir: sourceRoot, loader: 'ts' },
@@ -21,7 +22,7 @@ for (const name of Object.keys(result.metafile.inputs).filter(n => n !== '<stdin
   hash.update(name).update('\0').update(readFileSync(path.resolve(sourceRoot, name))).update('\0');
 }
 const digest = hash.digest('hex');
-const banner = `// Generated from protocol/protocol-ui.ts and dependencies (SHA-256 ${digest}); esbuild ${esbuild.version}. Do not edit.\n`;
+const banner = `// Generated from protocol/protocol-ui.ts, protocol/cca-describe.ts and dependencies (SHA-256 ${digest}); esbuild ${esbuild.version}. Do not edit.\n`;
 const output = banner + result.outputFiles[0].text;
 writeFileSync(path.join(addonRoot, 'c6-live-bridge/cca-decoder.js'), output);
 console.log(`CCA decoder: ${Buffer.byteLength(output)} bytes; source SHA-256 ${digest}`);

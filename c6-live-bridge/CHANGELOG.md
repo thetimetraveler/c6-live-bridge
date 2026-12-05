@@ -1,3 +1,10 @@
+## 0.33.0
+
+- CCA packets in plain language. Each row of **Activity → CCA packets** now says what happened: which sensor reported occupied or vacant and whether it was a change or a periodic status, which Pico button was pressed, and what level the processor sent to which device or zone, with the fade time. The row starts with the clock time the app received it.
+- One row per event. The copies of a frame fold into one row with counts: how many came from the device itself and how many were the processor repeating it. A damaged copy joins its event, and an acknowledgement joins the command it answers, read as the answering device's link address and level. Open a row to see every frame and its raw bytes, as before.
+- Names. Devices are named from the CCA targets in Settings, then from Home Assistant's Lutron data (Picos and keypads); zones are named from Home Assistant's Lutron data. A sensor or load that is neither shows its serial number, so add it as a plain target to name it.
+- Frames the decoder cannot read say so (`not decoded`) and keep their type and bytes. No firmware change.
+
 ## 0.32.0
 
 - Flag low gateway memory. When the gateway's free internal memory is under 64 KB the attention summary says **Gateway memory low** with the figure, and the item opens the gateway card. Below about 48 KB the gateway stops answering status and diagnostics pages.

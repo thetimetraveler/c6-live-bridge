@@ -328,33 +328,103 @@ var CCAUI = (() => {
     if (e.crc_valid === false) packet.description = 'Unverified frame; best-effort decode. ' + packet.description;
     return packet;
   }
+  // Names for a frame's plain-language line: this app's targets first, then Home Assistant's Lutron data.
+  const frameNames = {
+    device(serial) {
+      const target = (config?.targets || []).find(t => { try { return parseInteger(t.device_id) === serial; } catch { return false; } });
+      if (target?.name) return target.name;
+      const bridged = (Array.isArray(status?.occupancy_bridges) ? status.occupancy_bridges : []).find(b => b?.serial === serial);
+      if (bridged?.name) return bridged.name + ' (bridged)';
+      const d = lutronKeypads().find(k => k.serial === serial);
+      return d ? [...new Set([d.name, lutronArea(d.area)].filter(Boolean))].join(' · ') : undefined;
+    },
+    zone(id) {
+      const z = typeof haData !== 'undefined' ? haData?.leap?.zones?.[String(id)] : null;
+      return z && typeof z === 'object' ? [...new Set([z.name, lutronArea(z.area)].filter(Boolean))].join(' · ') : undefined;
+    },
+  };
+  const frameBytes = e => typeof e.raw_hex === 'string' && /^(?:[0-9a-f]{2}){1,53}$/i.test(e.raw_hex) && !e.truncated ?
+    e.raw_hex.match(/../g).map(v => Number.parseInt(v,16)) : null;
+  const sameBurst = (a, e, ms) => Number.isInteger(e.at_ms) && Number.isInteger(a.at_ms) && e.node_boot_id === a.node_boot_id &&
+    e.at_ms >= a.at_ms && e.at_ms - a.at_ms <= ms;
+  // One row per event. Copies of a frame heard within two seconds fold into one row, a damaged copy joins the
+  // row before it, and an acknowledgement joins the command it answers. Every frame stays in the row's detail.
+  const damagedText = 'Damaged frame (failed its check)';
+  function groupEvents(list) {
+    const groups = []; let open = null, command = null, previousId = null;
+    for (const e of list) {
+      const packet = packetView(e), bytes = packet && typeof CCAProtocol !== 'undefined' && CCAProtocol.describeFrame ? frameBytes(e) : null;
+      if (previousId !== null && e.id !== previousId + 1) { open = null; command = null; }
+      previousId = e.id;
+      if (!bytes) { groups.push({frames:[{e,packet}]}); open = null; command = null; continue; }
+      const ack = packet.category === 'ACK', last = open?.frames.at(-1).e;
+      if (e.crc_valid === false && !ack) {
+        if (open && sameBurst(last, e, 2000)) { open.frames.push({e,packet}); open.damaged++; }
+        else if (groups.at(-1)?.text === damagedText && sameBurst(groups.at(-1).frames.at(-1).e, e, 2000)) groups.at(-1).frames.push({e,packet});
+        else { groups.push({frames:[{e,packet}], text:damagedText, damaged:0}); open = null; }
+        command = null; continue;
+      }
+      const said = CCAProtocol.describeFrame(ack ? bytes.slice(0,5) : bytes, ack && command && sameBurst(command.e, e, 1000) ? command.bytes : undefined, frameNames);
+      if (ack) {
+        const answer = packet.poll_answer ? 'Poll answer ' + packet.poll_answer : said.text;
+        if (open && open.from !== 'device' && sameBurst(last, e, 1000)) { open.frames.push({e,packet}); if (!open.answers.includes(answer)) open.answers.push(answer); }
+        else { groups.push({frames:[{e,packet}], text:answer, answers:[], damaged:0}); open = null; }
+        continue;
+      }
+      command = said.from === 'processor' ? {e, bytes} : null;
+      const text = (e.kind === 'cca.tx' ? 'Sent by this node: ' : '') + said.text;
+      if (!open || open.text !== text || !sameBurst(last, e, 2000)) {
+        open = {frames:[], text, from:e.kind === 'cca.rx' ? said.from : 'node', own:0, repeats:0, answers:[], damaged:0};
+        // A damaged first copy belongs to the event that follows it.
+        const before = groups.at(-1);
+        if (before?.text === damagedText && sameBurst(before.frames[0].e, e, 2000)) { groups.pop(); open.frames.push(...before.frames); open.damaged = before.frames.length; }
+        groups.push(open);
+      }
+      open.frames.push({e,packet});
+      if (said.repeated) open.repeats++; else open.own++;
+    }
+    return groups;
+  }
+  function eventSummary(e, packet) {
+    const parts = [e.kind || 'CCA event', packet?.type || (packet ? packet.description : e.cmd), packet?.name,
+      packet?.serial !== undefined ? 'serial ' + packet.serial : '',
+      packet && e.cmd && e.cmd !== 'unknown' ? 'command ' + e.cmd : '', e.request_id ? 'request ' + e.request_id : '',
+      e.stage, Number.isFinite(e.at_ms) ? 'node uptime ' + e.at_ms + ' ms' : '',
+      e.rssi !== undefined ? 'RSSI ' + e.rssi : '', packet?.check, packet?.poll_answer ? 'Poll answer ' + packet.poll_answer : '',
+      e.crc_valid === true && packet?.category !== 'ACK' ? 'CRC valid' : e.crc_valid === false ? 'CRC invalid' : ''];
+    if (e.kind === 'cca.feedback' || e.kind === 'cca.feedback_mapping') {
+      if (e.serial !== undefined) parts.push(e.serial === 0 && e.kind === 'cca.feedback' ? 'overall' : 'serial ' + display(e.serial));
+      if (e.target_id !== undefined) parts.push('group ' + display(e.target_id));
+      if (e.subnet !== undefined) parts.push('subnet ' + display(e.subnet));
+      if (e.link_index !== undefined) parts.push('link ' + display(e.link_index));
+      if (e.component !== undefined) parts.push('component ' + display(e.component));
+      if (e.ack_byte !== undefined) parts.push('ACK byte ' + display(e.ack_byte));
+      if (e.quantized_target !== undefined) parts.push('quantized target ' + display(e.quantized_target));
+      if (e.attempt !== undefined) parts.push('attempt ' + display(e.attempt));
+      if (e.current !== undefined && e.total !== undefined) parts.push(display(e.current) + ' / ' + display(e.total));
+      if (e.reason && e.reason !== 'none') parts.push(display(e.reason));
+    }
+    return parts.filter(Boolean).join(' · ');
+  }
+  function groupSummary(g) {
+    const first = g.frames[0].e, signal = g.frames.filter(f => f.e.kind === 'cca.rx').map(f => f.e.rssi).filter(Number.isFinite);
+    const low = Math.min(...signal), high = Math.max(...signal), copies = (g.own || 0) + (g.repeats || 0);
+    return [Number.isFinite(first.app_received_at_ms) ? new Date(first.app_received_at_ms).toLocaleTimeString() : '', g.text,
+      g.from === 'device' ? `${g.own} from the device, ${g.repeats ? g.repeats + ' repeated by the processor' : 'no processor repeat heard'}` :
+        copies > 1 ? copies + ' copies' : '',
+      ...(g.answers || []), g.damaged ? g.damaged + ' damaged' : g.text === damagedText && g.frames.length > 1 ? g.frames.length + ' copies' : '',
+      signal.length ? (low === high ? low : low + ' to ' + high) + ' dBm' : '',
+      first.request_id ? 'request ' + first.request_id : ''].filter(Boolean).join(' · ');
+  }
   function renderEvents() {
     const filter = byId('events-filter').value.trim().toLowerCase();
-    const matching = rows.map(e => ({e,packet:packetView(e)})).filter(row => !filter || JSON.stringify(row).toLowerCase().includes(filter));
-    const rendered = matching.slice().reverse().map(({e,packet}) => {
-      const d = node('details'), summary = node('summary');
-      const parts = [e.kind || 'CCA event', packet?.type || (packet ? packet.description : e.cmd), packet?.name,
-        packet?.serial !== undefined ? 'serial ' + packet.serial : '',
-        packet && e.cmd && e.cmd !== 'unknown' ? 'command ' + e.cmd : '', e.request_id ? 'request ' + e.request_id : '',
-        e.stage, Number.isFinite(e.at_ms) ? 'node uptime ' + e.at_ms + ' ms' : '',
-        e.rssi !== undefined ? 'RSSI ' + e.rssi : '', packet?.check, packet?.poll_answer ? 'Poll answer ' + packet.poll_answer : '',
-        e.crc_valid === true && packet?.category !== 'ACK' ? 'CRC valid' : e.crc_valid === false ? 'CRC invalid' : ''];
-      if (e.kind === 'cca.feedback' || e.kind === 'cca.feedback_mapping') {
-        if (e.serial !== undefined) parts.push(e.serial === 0 && e.kind === 'cca.feedback' ? 'overall' : 'serial ' + display(e.serial));
-        if (e.target_id !== undefined) parts.push('group ' + display(e.target_id));
-        if (e.subnet !== undefined) parts.push('subnet ' + display(e.subnet));
-        if (e.link_index !== undefined) parts.push('link ' + display(e.link_index));
-        if (e.component !== undefined) parts.push('component ' + display(e.component));
-        if (e.ack_byte !== undefined) parts.push('ACK byte ' + display(e.ack_byte));
-        if (e.quantized_target !== undefined) parts.push('quantized target ' + display(e.quantized_target));
-        if (e.attempt !== undefined) parts.push('attempt ' + display(e.attempt));
-        if (e.current !== undefined && e.total !== undefined) parts.push(display(e.current) + ' / ' + display(e.total));
-        if (e.reason && e.reason !== 'none') parts.push(display(e.reason));
-      }
-      summary.textContent = parts.filter(Boolean).join(' · ');
-      d.append(summary);
-      if (packet) d.append(node('p','small muted',packet.description));
-      d.append(node('pre', 'cca-json', JSON.stringify(packet ? {packet,event:e} : e, null, 2)));
+    const matching = groupEvents(rows).filter(g => !filter || JSON.stringify(g).toLowerCase().includes(filter));
+    const rendered = matching.slice().reverse().map(g => {
+      const d = node('details'), {e, packet} = g.frames[0];
+      d.append(node('summary', '', g.text === undefined ? eventSummary(e, packet) : groupSummary(g)));
+      if (packet && g.frames.length === 1) d.append(node('p','small muted',packet.description));
+      const detail = g.frames.map(f => f.packet ? {packet:f.packet,event:f.e} : f.e);
+      d.append(node('pre', 'cca-json', JSON.stringify(detail.length === 1 ? detail[0] : detail, null, 2)));
       const key = String(boot) + ':' + e.id;
       d.rowKey = key; d.open = openEvents.has(key);
       d.addEventListener('toggle', () => { if (d.open) openEvents.add(key); else openEvents.delete(key); });
@@ -1030,7 +1100,7 @@ var CCAUI = (() => {
     mappings: feedbackMappings, canList: () => !!descriptor('feedback_list'), list: listMappings, ready: () => loaded,
     onChange(f) { eventListeners.push(f); },
   };
-  return {show, lutronChanged, local, _test:{levelCommand, feedbackMappings, layoutOf, resolveLayout, selectButton(target, key) { selectedButton = target ? {target:config.targets.find(t => t.id === target), key} : null; renderConfig(); }, config:() => config, parseInteger, asHex, parseField, commandFromForm, eventView, packetView, receiptText, configPayload, setConfig, renderCommandChoices, sendCommand, automation, otaAction, pickNodeFile, uploadNode, nodeReady,
+  return {show, lutronChanged, local, _test:{levelCommand, feedbackMappings, layoutOf, resolveLayout, selectButton(target, key) { selectedButton = target ? {target:config.targets.find(t => t.id === target), key} : null; renderConfig(); }, config:() => config, parseInteger, asHex, parseField, commandFromForm, eventView, packetView, groupEvents, receiptText, configPayload, setConfig, renderCommandChoices, sendCommand, automation, otaAction, pickNodeFile, uploadNode, nodeReady,
     setCapabilities(v) { capabilities = v; renderCommandChoices(); }, setStatus(v) { status = v; statusAt = Date.now(); statusView(); },
     state() { return {boot,cursor,rows:clone(rows),activeReceipt,configDirty}; }}};
 })();

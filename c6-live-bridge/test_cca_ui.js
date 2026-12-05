@@ -180,7 +180,8 @@ t.setConfig({...packetConfig,targets:[{id:'sensor',name:'Test sensor',device_id:
 t.eventView({boot_id:56,after:2,cursor:3,events:[sensor],stream:{state:'online'}});
 const received = get('events').children[0];
 assert.equal(received.children[0].tag,'summary');
-assert.match(received.children[0].textContent,/SENSOR_EXTENDED.*serial 3735928559/);
+assert.equal(received.children[0].textContent,'Test sensor (DEADBEEF): vacant (periodic status) · 1 from the device, no processor repeat heard');
+assert.match(text(received),/SENSOR_EXTENDED/);
 assert.doesNotMatch(received.children[0].textContent,/unknown|request 0/);
 assert.match(text(received),/"event_flags"/);
 assert.match(text(received),/"21": "02"/,'unmapped byte 21 remains visible');
@@ -212,13 +213,14 @@ assert.equal(t.packetView({...sensor,raw_hex:'88001234d578210b030004011234d57800
 assert.equal(t.packetView({...sensor,raw_hex:'8100a1000000210e00deadbeeffe0600123400000000f3c0'}).fields.level,undefined);
 const ack = {...sensor,id:4,raw_hex:'072831000d'};
 t.eventView({boot_id:56,after:3,cursor:4,events:[ack],stream:{state:'online'}});
-assert.match(get('events').children[0].children[0].textContent,/ACK check valid/);
+assert.match(get('events').children[0].children[0].textContent,/^Acknowledgement type 07, value 31 \(not decoded\)$/);
+assert.match(text(get('events').children[0]),/ACK check valid/);
 assert.doesNotMatch(get('events').children[0].children[0].textContent,/CRC valid/);
 get('events-filter').value='sensor_extended'; get('events-filter').dispatch('input');
 assert.equal(get('events').children.length,1,'decoded packet names are searchable');
 assert.match(text(get('events')),/3735928559/);
 get('events-filter').value='test sensor'; get('events-filter').dispatch('input');
-assert.match(text(get('events')),/SENSOR_EXTENDED.*Test sensor/,'hexadecimal target IDs resolve names and names are searchable');
+assert.match(text(get('events')),/Test sensor \(DEADBEEF\): vacant/,'hexadecimal target IDs resolve names and names are searchable');
 get('events-filter').value=''; get('events-filter').dispatch('input');
 assert.deepEqual(plain(t.state().rows.find(e=>e.id===3)),sensor,'decoding leaves stored and downloaded events unchanged');
 t.setConfig(packetConfig);
@@ -281,6 +283,34 @@ viewPoll([receivedPoll()]);
 t.eventView({boot_id:pollBoot-1,after:1,cursor:2,lost:1,events:[],stream:{state:'online',missed:1}});
 t.eventView({boot_id:pollBoot-1,after:2,cursor:3,events:[reply(3)],stream:{state:'online',missed:1}});
 assert.doesNotMatch(text(get('events')),/Poll answer level=/,'cursor advance without events ends the correlation');
+
+// One row per event: copies fold together, a damaged copy joins the row before it, an acknowledgement joins its command.
+{ const rx = (id, at_ms, raw_hex, extra={}) => ({id,kind:'cca.rx',node_boot_id:9,at_ms,crc_valid:true,rssi:-50,raw_hex,app_received_at_ms:1796000000000+at_ms,...extra});
+  const occupied = seq => `8a${seq}deadbeef210e0400020603deadbeef004700ff000000`, level = seq => `81${seq}a1123400210e00deadbeeffe4002aa00007800000000`;
+  const zoneLevel = '8101a1123400210e00000040ffef400200000000000000' + '0000';
+  context.haData = {leap:{areas:{'2710':{name:'Office',path:'Office'}},keypads:{},zones:{'16639':{name:'Office shade',area:'2710',type:'Shade'}}}};
+  t.eventView({boot_id:300,cursor:12,stream:{state:'online'},events:[
+    rx(1,1000,occupied('00'),{rssi:-61}), rx(2,1010,occupied('01'),{rssi:-47}), rx(3,1075,occupied('06'),{rssi:-60}),
+    rx(4,1085,occupied('07'),{rssi:-47}), rx(5,1150,occupied('0c').replace('deadbeef004700','deadbeef004701'),{crc_valid:false,rssi:-70}),
+    rx(6,9000,level('01')), rx(7,9075,level('07')), rx(8,9100,'060dafef9c',{crc_valid:false,rssi:-68}), rx(9,9150,level('0d')),
+    rx(10,9530,'0630afd29c',{crc_valid:false,rssi:-68}), rx(11,20000,zoneLevel), rx(12,30000,'060dafef9c',{crc_valid:false})]});
+  const lines = get('events').children.map(d => d.children[0].textContent).reverse();
+  assert.equal(lines.length,4,'twelve frames are four events');
+  const clock = new Date(1796000001000).toLocaleTimeString();
+  assert.equal(lines[0],clock + ' · Device DEADBEEF: occupied (state change) · 2 from the device, 2 repeated by the processor · 1 damaged · -70 to -47 dBm');
+  assert.match(lines[1],/ · Processor → Device DEADBEEF: go to 66\.7% over 30 s · 3 copies · Acknowledged by the device at link 37: now at 69% · -68 to -50 dBm$/);
+  assert.equal((lines[1].match(/Acknowledged/g) || []).length,1,"a device's second acknowledgement is not listed twice");
+  assert.match(lines[2],/ · Processor → Office shade · Office \(zone 16639\): go to 0% · -50 dBm$/);
+  assert.match(lines[3],/ · Acknowledgement type 06, value AF \(not decoded\) · -50 dBm$/,'a late acknowledgement is not read against an old command');
+  const burst = get('events').children.at(-1);
+  assert.equal(JSON.parse(burst.children.at(-1).textContent).length,5,'every frame of the event stays in its detail');
+  get('events-filter').value='shade'; get('events-filter').dispatch('input');
+  assert.equal(get('events').children.length,1,'names in the line are searchable');
+  get('events-filter').value=''; get('events-filter').dispatch('input');
+  // A missing event between a command and an acknowledgement ends the pairing.
+  t.eventView({boot_id:301,cursor:3,stream:{state:'online'},events:[rx(1,9000,level('01')), rx(3,9100,'060dafef9c',{crc_valid:false})]});
+  assert.doesNotMatch(text(get('events')),/Acknowledged by/);
+  context.haData = null; }
 
 // Presence uses the state endpoint and a copyable HA MQTT automation; no RF encoding claim.
 get('presence-serial').value='0x1234'; get('presence-serial').dispatch('input');

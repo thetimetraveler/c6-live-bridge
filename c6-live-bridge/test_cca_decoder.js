@@ -7,7 +7,7 @@ const source = readFileSync(new URL('./cca-decoder.js', import.meta.url), 'utf8'
 const context = vm.createContext({});
 vm.runInContext(source, context);
 const decoder = context.CCAProtocol;
-assert.deepEqual(Object.keys(decoder).sort(), ['describeShortAck', 'identifyPacket', 'parseFieldValue']);
+assert.deepEqual(Object.keys(decoder).sort(), ['describeFrame', 'describeShortAck', 'identifyPacket', 'parseFieldValue']);
 
 // Synthetic/redacted sensor frame with a valid CRC-16/CA0F trailer.
 const frame = Buffer.from('8800deadbeef210e0400022600deadbeef004707ff005574', 'hex');
@@ -33,4 +33,11 @@ assert.equal(decoder.identifyPacket(Buffer.from('072831000d617c614c3924fa', 'hex
 const poll = Buffer.from('8101a1123400210a00ffffffffff09060000cccccccc59e8', 'hex');
 assert.equal(decoder.describeShortAck(Buffer.from('17023d8498','hex'), poll), 'level=24% entry=5');
 assert.equal(decoder.describeShortAck(Buffer.from('17023d8499','hex'), poll), undefined);
+// Plain-language lines: an occupancy report, and an acknowledgement read against the command it answers.
+const said = decoder.describeFrame([...frame], undefined, {device: serial => serial === 0xdeadbeef ? 'Hall sensor' : undefined});
+assert.equal(said.text, 'Hall sensor (DEADBEEF): vacant (periodic status)');
+assert.equal(said.repeated, false);
+const level = [...Buffer.from('81b7a1123400210e00deadbeeffe4002aa00007800000000', 'hex')];
+assert.equal(decoder.describeFrame(level).text, 'Processor → Device DEADBEEF: go to 66.7% over 30 s');
+assert.equal(decoder.describeFrame([...Buffer.from('060dafef9c', 'hex')], level).text, 'Acknowledged by the device at link 37: now at 69%');
 console.log('CCA decoder bundle tests passed');

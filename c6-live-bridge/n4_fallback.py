@@ -459,12 +459,13 @@ def clean_zone(zone):
         return None
     return {"zone_id": zone_id, "name": zone["name"][:64] if isinstance(zone.get("name"), str) and zone["name"] else f"Zone {zone_id}",
             "n4_group": group.strip(), "serial": serial if type(serial) is int and 0 < serial <= 0xffffffff else 0,
-            "warm_dim_curve": curve if type(curve) is int and (curve in range(5) or curve == WARM_DIM_NONE) else WARM_DIM_NONE}
+            "warm_dim_curve": curve if type(curve) is int and (curve in range(5) or curve == WARM_DIM_NONE) else WARM_DIM_NONE,
+            **({"disabled": True} if zone.get("disabled") is True else {})}
 
 
 class FallbackCache:
     """The last good gateway mapping and per-zone programming, kept in /data."""
-    EMPTY = {"zones": [], "programs": {}, "timezone": None, "maintenance": False}
+    EMPTY = {"zones": [], "programs": {}, "timezone": None, "maintenance": False, "disabled": []}
 
     def __init__(self, path=None):
         self.path = Path(path) if path else None
@@ -477,7 +478,8 @@ class FallbackCache:
             self.data = {"zones": [z for z in map(clean_zone, stored.get("zones") or []) if z],
                          "programs": {str(k): v for k, v in (stored.get("programs") or {}).items() if self._program(v)},
                          "timezone": stored.get("timezone") if isinstance(stored.get("timezone"), dict) else None,
-                         "maintenance": stored.get("maintenance") is True}
+                         "maintenance": stored.get("maintenance") is True,
+                         "disabled": [z for z in stored.get("disabled", []) if type(z) is int and 0 < z <= 65535]}
             self.saved_at = stored.get("saved_at") if type(stored.get("saved_at")) in (int, float) else None
         except FileNotFoundError:
             pass
@@ -537,8 +539,10 @@ class N4Fallback:
         self.engaged, self.since, self.reason, self.blocked = False, None, None, None
         self.generation, self.released_at = 0, None
         self.history = deque(maxlen=20)
-        self.zones, self.entities, self.lights, self.zstate = {}, {}, {}, {}
-        self.need_sync, self.sync_error = False, None
+        self.zones, self.entities, self.zstate = {}, {}, {}
+        self.context_seen, self.config_cutoff = False, -math.inf
+        self.zone_versions = {}
+        self.need_sync, self.sync_error, self.sync_force = False, None, True
         self.sync_due = 0.0
         self.poll_due = self.show_due = self.probe_due = self.remap_due = 0.0
         self.pending, self.written, self.group_at, self.write_at = {}, {}, {}, -math.inf
@@ -583,10 +587,53 @@ class N4Fallback:
         zones = {z["zone_id"]: dict(z, source="gateway") for z in self.cache.data["zones"]}
         for seed in self.seeds:
             zones.setdefault(seed["zone_id"], dict(seed, source="seed"))
+        disabled = set(self.cache.data["disabled"])
         with self.lock:
+            for zone in zones.values():
+                if zone["zone_id"] in disabled or (not self.context_seen and zone.get("disabled")):
+                    zone["disabled"] = True
+                else:
+                    zone.pop("disabled", None)
+            for zone in set(self.zones) | set(zones):
+                old, new = self.zones.get(zone), zones.get(zone)
+                if old is not None and (new is None or old.get("disabled") != new.get("disabled")
+                                        or old.get("n4_group") != new.get("n4_group")):
+                    self.zone_versions[zone] = self.zone_versions.get(zone, 0) + 1
+                    self.written.pop(old["n4_group"], None)
+                    if new and old.get("disabled") and not new.get("disabled") and self.engaged:
+                        if not self.need_sync: self.sync_force = False
+                        self.need_sync, self.sync_due = True, 0
             self.zones = zones
-            for stale in [z for z in self.zstate if z not in zones]:
+            for stale in [z for z in self.zstate if z not in zones or zones[z].get("disabled")]:
                 del self.zstate[stale]
+            for group, item in list(self.pending.items()):
+                if item["zone_id"] not in zones or zones[item["zone_id"]].get("disabled"):
+                    del self.pending[group]
+            self.wake.notify_all()
+
+    def stream_start(self):
+        # Ignore a pre-reconnect config snapshot until the collector refreshes it.
+        with self.panel.lock:
+            config = self.panel.cache.get("config")
+        with self.lock:
+            self.context_seen = False
+            self.config_cutoff = config[1] if config else -math.inf
+
+    def accept_context(self, payload):
+        """Remember the complete disabled set, including zones supplied only as seeds."""
+        disabled = payload.get("disabled") if isinstance(payload, dict) else None
+        if (not isinstance(disabled, list) or any(type(z) is not int or not 0 < z <= 65535 for z in disabled)
+                or payload.get("schema_version") != 1):
+            return
+        with self.lock:
+            self.context_seen = True
+            data = dict(self.cache.data, disabled=sorted(set(disabled)))
+            # Context is authoritative over a stale config snapshot.
+            data["zones"] = [dict(z, **({"disabled": True} if z["zone_id"] in disabled else {}))
+                             if z["zone_id"] in disabled else {k: v for k, v in z.items() if k != "disabled"}
+                             for z in data["zones"]]
+            self.cache.store(data)
+            self._load_zones()
 
     def remember(self):
         """Keep the gateway's latest mapping and programming for the next outage or restart."""
@@ -609,8 +656,18 @@ class N4Fallback:
             data["maintenance"] = isinstance(diagnostics, dict) and diagnostics.get("maintenance") is True
         if timezone and isinstance(timezone[0], dict) and isinstance(timezone[0].get("timezone"), str):
             data["timezone"] = {"timezone": timezone[0]["timezone"]}
-        if self.cache.store(data):
-            self._load_zones()
+        with self.lock:
+            if (not self.context_seen and config and isinstance(config[0], dict)
+                    and isinstance(config[0].get("zones"), list) and config[1] > self.config_cutoff):
+                data["disabled"] = [z["zone_id"] for z in config[0]["zones"]
+                                    if isinstance(z, dict) and type(z.get("zone_id")) is int and z.get("disabled") is True]
+            else:
+                data["disabled"] = self.cache.data["disabled"]
+            for z in data["zones"]:
+                if z["zone_id"] in data["disabled"]: z["disabled"] = True
+                else: z.pop("disabled", None)
+            if self.cache.store(data):
+                self._load_zones()
 
     def _remap(self):
         """Match each zone to its Lutron light in Home Assistant."""
@@ -638,7 +695,7 @@ class N4Fallback:
     def _engage(self, reason):
         self.engaged, self.since, self.reason, self.blocked = True, time.time(), reason, None
         self.generation += 1
-        self.need_sync, self.sync_error = True, None
+        self.need_sync, self.sync_error, self.sync_force = True, None, True
         self.zstate.clear()
         self.written.clear()
         self._note("engaged", reason)
@@ -746,7 +803,7 @@ class N4Fallback:
 
     def apply(self, zone_id, light, force=False):
         with self.lock:
-            if not self.engaged or zone_id not in self.zones or light is None:
+            if not self.engaged or zone_id not in self.zones or self.zones[zone_id].get("disabled") or light is None:
                 return
             state = self.zstate.get(zone_id)
             if not force and state and state["light"] == light:
@@ -761,7 +818,6 @@ class N4Fallback:
         if light is None:
             return
         with self.lock:
-            self.lights[entity_id] = light
             zones = [z for z, e in self.entities.items() if e == entity_id] if self.engaged else []
         for zone_id in zones:
             self.apply(zone_id, light)
@@ -769,7 +825,7 @@ class N4Fallback:
     def on_connect(self):
         with self.lock:
             if self.engaged:
-                self.need_sync = True
+                self.need_sync, self.sync_force = True, True
 
     def _fetch(self, entity_id):
         return light_from_state(json.loads(self.ha.request("GET", "/states/" + entity_id)))
@@ -784,11 +840,12 @@ class N4Fallback:
             with self.lock:
                 entities = dict(self.entities)
             for zone_id, entity_id in entities.items():
-                light = self._fetch(entity_id)
-                if light is not None:
-                    with self.lock:
-                        self.lights[entity_id] = light
-                    self.apply(zone_id, light, force)
+                with self.lock:
+                    disabled = self.zones.get(zone_id, {}).get("disabled")
+                if not disabled:
+                    light = self._fetch(entity_id)
+                    if light is not None:
+                        self.apply(zone_id, light, force)
             self.sync_error = None
             return True
         except (OSError, http.client.HTTPException, ValueError, TypeError) as exc:
@@ -799,7 +856,7 @@ class N4Fallback:
         """Move each zone that is following a Natural Show to the show's current sample."""
         with self.lock:
             for zone_id, state in self.zstate.items():
-                if self.engaged and state["show"] and state["light"] and zone_id in self.zones:
+                if self.engaged and state["show"] and state["light"] and zone_id in self.zones and not self.zones[zone_id].get("disabled"):
                     sample = self._show_sample(zone_id)
                     if sample:
                         self._submit(zone_id, show_body(sample, state["override"]), False)
@@ -810,7 +867,8 @@ class N4Fallback:
         group = self.zones[zone_id]["n4_group"]
         if not force and group not in self.pending and self.written.get(group) == body:
             return
-        self.pending[group] = {"zone_id": zone_id, "body": body, "tries": 0, "due": 0.0}
+        self.pending[group] = {"zone_id": zone_id, "body": body, "tries": 0, "due": 0.0,
+                               "version": self.zone_versions.get(zone_id, 0)}
         self.wake.notify_all()
 
     def _next_write(self):
@@ -822,6 +880,8 @@ class N4Fallback:
                          for g, job in self.pending.items())
         if due > now:
             return min(1.0, due - now)
+        # The in-flight state may change the lamp even if it fails or times out.
+        self.written.pop(group, None)
         return group, self.pending.pop(group), self.generation
 
     def write_once(self):
@@ -849,7 +909,9 @@ class N4Fallback:
             if error is None:
                 self.writes += 1
                 self.n4_state.update(reachable=True, error=None, checked_at=time.time())
-                if generation == self.generation:
+                if (generation == self.generation and group not in self.pending
+                        and item["version"] == self.zone_versions.get(item["zone_id"], 0)
+                        and not self.zones.get(item["zone_id"], {}).get("disabled")):
                     self.written[group] = item["body"]
             else:
                 self.failures += 1
@@ -857,7 +919,9 @@ class N4Fallback:
                 if item["tries"] == 0 or item["tries"] % 10 == 9:
                     LOG.warning("N4 fallback: write to group %s failed, retrying in %s s: %s", group, retry, error)
                 # A newer command for the group replaces the retry.
-                if self.engaged and generation == self.generation and group not in self.pending:
+                if (self.engaged and generation == self.generation and group not in self.pending
+                        and item["zone_id"] in self.zones and not self.zones[item["zone_id"]].get("disabled")
+                        and item["version"] == self.zone_versions.get(item["zone_id"], 0)):
                     self.pending[group] = dict(item, tries=item["tries"] + 1, due=self.now() + retry)
         return 0.0
 
@@ -895,16 +959,18 @@ class N4Fallback:
         with self.lock:
             engaged = self.engaged
             need_sync = engaged and self.need_sync and now >= self.sync_due
+            sync_force = self.sync_force
             if need_sync:
-                self.need_sync = False
+                self.need_sync, self.sync_force = False, True
         if not engaged:
             return
         connected = bool(self.events and self.events.connected)
         if need_sync:
-            if not self.sync():
+            if not self.sync(force=sync_force):
                 # Home Assistant isn't answering yet: try the full sync again shortly.
                 with self.lock:
                     self.need_sync = self.engaged
+                    self.sync_force = self.sync_force or sync_force
                 self.sync_due = now + POLL_S
             self.poll_due = now + POLL_S
         elif not connected and now >= self.poll_due:

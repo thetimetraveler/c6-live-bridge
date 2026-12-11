@@ -2259,6 +2259,7 @@ def main():
     # Zones the gateway maps to a Home Assistant light (group "ha:<entity_id>").
     lights = ha_lights.HaLights(gateway, ha) if supervisor_token else None
     ccx.ha_lights = lights
+    ccx.fallback = fallback
     panel.sidecar.feed = ccx
     server = Server(("0.0.0.0", 8099), panel, ha, ccx)
     threading.Thread(target=panel.run_event_archive, name="event-archive", daemon=True).start()

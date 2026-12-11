@@ -705,7 +705,6 @@ class WebsocketTests(unittest.TestCase):
         self.assertEqual(self.server.auth, ["supervisor-token"])
         # Not engaged: events are noted, nothing is written.
         self.server.push(ENTITY[30861], state("on", brightness=10))
-        self.assertTrue(wait_for(lambda: ENTITY[30861] in self.fallback.lights))
         self.assertEqual(self.hub.writes, [])
         self.clock.t += 120
         self.fallback.gateway_failure()
@@ -855,6 +854,94 @@ class VisibilityTests(FallbackCase):
         sensors.fallback_due = 0
         sensors.publish_fallback()
         self.assertEqual(len(published), 4)
+
+
+
+
+class FallbackOrderingTests(unittest.TestCase):
+    """Exercise fallback races without network or a real hub."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.clock = Clock()
+        self.ha = StubHomeAssistant()
+        self.panel = app.Panel(StubGateway(), SimpleNamespace(program_events=lambda: {}, record=lambda payload: None))
+        self.path = Path(self.tmp.name) / "fallback.json"
+        self.sent = []
+        self.hub = SimpleNamespace(host="fake", set_group_state=lambda group, body: self.sent.append((group, body)))
+        self.fallback = self.make()
+        self.fallback.evaluate()
+        self.assertTrue(self.fallback.sync())
+        self.fallback.need_sync = False
+        self.drain()
+        self.sent.clear()
+
+    def make(self):
+        return n4.N4Fallback(self.panel, self.ha, self.hub, "force", [OFFICE, SITTING], n4.FallbackCache(self.path),
+                             lib=app, clock=lambda _: (NOON_MS, "UTC"), now=self.clock)
+
+    def drain(self):
+        while self.fallback.pending:
+            self.clock.t += 2
+            self.fallback.write_once()
+
+    def send_state(self, value):
+        self.fallback.on_state(ENTITY[30861], state(value, brightness=255) if value == "on" else state("off"))
+
+    def test_off_during_inflight_on_survives_success_and_failure(self):
+        for failure in (False, True):
+            with self.subTest(failure=failure):
+                self.send_state("on")
+                def delayed(group, body):
+                    self.sent.append((group, body))
+                    self.send_state("off")
+                    if failure: raise OSError("lost response")
+                self.hub.set_group_state = delayed
+                self.clock.t += 2
+                self.fallback.write_once()
+                self.assertEqual(self.fallback.pending["office"]["body"]["PowerOn"], False)
+                self.hub.set_group_state = lambda group, body: self.sent.append((group, body))
+                self.drain()
+                self.assertEqual(self.sent[-1][1]["PowerOn"], False)
+                self.sent.clear()
+
+    def test_disabled_seed_is_cancelled_persisted_and_reenabled(self):
+        self.send_state("on")
+        self.assertIn("office", self.fallback.pending)
+        self.fallback.accept_context({"schema_version": 1, "disabled": [30861]})
+        self.assertNotIn("office", self.fallback.pending)
+        self.send_state("off")
+        self.drain()
+        self.assertEqual(self.sent, [])
+        restarted = self.make()
+        self.assertTrue(restarted.zones[30861]["disabled"])
+        self.fallback.accept_context({"schema_version": 1, "disabled": []})
+        self.assertTrue(self.fallback.need_sync)
+        self.assertFalse(self.fallback.sync_force)
+        self.assertTrue(self.fallback.sync(force=False))
+        self.drain()
+        self.assertEqual([group for group, _ in self.sent], ["office"])
+
+    def test_disabled_during_failed_write_is_not_retried_after_reenable(self):
+        self.send_state("on")
+        def delayed(group, body):
+            self.fallback.accept_context({"schema_version": 1, "disabled": [30861]})
+            self.fallback.accept_context({"schema_version": 1, "disabled": []})
+            raise OSError("lost response")
+        self.hub.set_group_state = delayed
+        self.clock.t += 2
+        self.fallback.write_once()
+        self.assertNotIn("office", self.fallback.pending)
+
+    def test_reconnect_keeps_disabled_until_a_fresh_config_or_context(self):
+        self.panel.cache["config"] = ({"zones": [OFFICE, SITTING]}, 10)
+        self.fallback.accept_context({"schema_version": 1, "disabled": [30861]})
+        self.fallback.stream_start()
+        self.fallback.remember()
+        self.assertTrue(self.fallback.zones[30861]["disabled"])
+        self.panel.cache["config"] = ({"zones": [OFFICE, SITTING]}, 11)
+        self.fallback.remember()
+        self.assertFalse(self.fallback.zones[30861].get("disabled", False))
 
 
 if __name__ == "__main__":

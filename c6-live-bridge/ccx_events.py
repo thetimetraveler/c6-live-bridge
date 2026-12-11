@@ -8,6 +8,8 @@ import socket
 import threading
 import time
 
+import ha_lights
+
 LOG = logging.getLogger("c6-management.ccx")
 MAX_LINE = 262144
 MAX_MESSAGE = 1048576
@@ -126,6 +128,7 @@ class CcxFeed:
         self.gateway, self.publisher = gateway, publisher
         self.cca = None
         self.ha_lights = None
+        self.fallback = None
         self.events = deque(maxlen=capacity)
         self.lock = threading.Lock()
         self.lifecycle_lock = threading.Lock()
@@ -282,10 +285,14 @@ class CcxFeed:
                       "lost": lost, "events": selected, "stream": status}
         if self.publisher:
             result["mqtt"] = self.publisher.snapshot()
+        if self.ha_lights:
+            result["ha_lights"] = self.ha_lights.status()
         return result
 
     def _consume(self, response):
         name, data, first, cca_first, size = "message", [], True, True, 0
+        if self.ha_lights: self.ha_lights.stream_start()
+        if self.fallback: self.fallback.stream_start()
         while not self.stop_event.is_set():
             raw = response.readline(MAX_LINE + 1)
             if not raw:
@@ -302,6 +309,14 @@ class CcxFeed:
                 elif name == "cca_events" and data and self.cca:
                     self.cca.accept_events(json.loads("\n".join(data)), require_baseline=cca_first)
                     cca_first = False
+                elif name == "zone_context" and data:
+                    try:
+                        context = ha_lights.parse_context(json.loads("\n".join(data)))
+                    except ValueError as exc:
+                        LOG.warning("zone context ignored: %s", exc)
+                    else:
+                        if self.fallback: self.fallback.accept_context(context)
+                        if self.ha_lights: self.ha_lights.accept_context(context)
                 elif name == "zone_commands" and data and self.ha_lights:
                     self.ha_lights.accept(json.loads("\n".join(data)))
                 name, data, size = "message", [], 0

@@ -443,6 +443,8 @@ const mappingChecks=`
       source_to_gateway_us:900,gateway_decided_us:7300,gateway_submitted_us:7500}};
     ccxEventView({schema_version:1,boot_id:5,cursor:1,next:99,events:[observed],stream:{state:'online',missed:0},mqtt:{online:true,sent_to_socket:1,dropped:0,last_queue_us:100}});
     if(ccxCursor!==1||ccxRows.length!==1||view('ccx-stream-pill').textContent!=='Live')throw Error('CCX pagination follows delivered cursor, never producer next');
+    ccxEventView({schema_version:1,boot_id:5,cursor:1,events:[],stream:{state:'online'},ha_lights:{worker_alive:false,feedback_worker_alive:true,queued:2,feedback_queued:1,last_error:'offline',zones:{'1':{mismatch:true}}}});
+    if(!view('ccx-stream-note').textContent.includes('workers stopped')||!view('ccx-stream-note').textContent.includes('1 brightness mismatch')||!view('ccx-stream-note').textContent.includes('offline'))throw Error('HA worker health, mismatch and errors must appear in the existing status');
     let timing=view('ccx-latency').textContent;
     if(!timing.includes('C6 RF → decode 200 µs')||!timing.includes('Gateway receive → decision 300 µs')||timing.includes('C6 RF → gateway'))throw Error('clock domains are kept separate and mapped timing needs uncertainty: '+timing);
     observed.timing.clock_uncertainty_us=50;

@@ -1,4 +1,6 @@
+import http.client
 import json
+import threading
 import unittest
 
 import ha_lights
@@ -111,6 +113,7 @@ class HaLightsTests(unittest.TestCase):
     def test_command_reaches_home_assistant_and_is_confirmed_once(self):
         self.assertEqual(self.lights.accept(frame(command(HAS_LEVEL | COLOR_XY, x=3127, y=3290, generation=9))), 1)
         self.assertTrue(self.lights.step())
+        self.lights.aux_step(False)
         self.assertEqual(self.ha.calls[0][0], "/services/light/turn_on")
         self.assertEqual(self.gateway.posts, [("/api/zones/applied", "POST",
                                                {"zone_id": 4321, "generation": 9, "level_x100": 5000}, "application/json")])
@@ -132,22 +135,21 @@ class HaLightsTests(unittest.TestCase):
         self.gateway.code = 409
         self.lights.accept(frame(command()))
         self.lights.step()
+        self.lights.aux_step(False)
         row = self.lights.status()["zones"]["4321"]
         self.assertEqual((row["reported"], row["error"]), (False, None))
 
-    def test_failure_retries_then_gives_up_without_confirming(self):
+    def test_ambiguous_service_failure_is_not_replayed(self):
         self.ha.fail = 1
         self.lights.accept(frame(command()))
         self.lights.step()
-        self.assertEqual((self.gateway.posts, len(self.lights.queue)), ([], 1))
-        self.lights.step()
-        self.assertEqual((len(self.ha.calls), len(self.gateway.posts)), (1, 1))
-        self.ha.fail = 99
-        self.lights.accept(frame(command(generation=2)))
-        for _ in range(ha_lights.RETRIES):
-            self.lights.step()
-        self.assertEqual((self.lights.queue, len(self.gateway.posts)), ({}, 1))
+        self.assertEqual((self.gateway.posts, self.lights.queue), ([], {}))
         self.assertIn("HTTP 500", self.lights.status()["zones"]["4321"]["error"])
+        self.assertEqual(self.lights.accept(frame(command())), 0)
+        self.lights.accept(frame(command(generation=2)))
+        self.lights.step()
+        self.lights.aux_step(False)
+        self.assertEqual((len(self.ha.calls), len(self.gateway.posts)), (1, 1))
 
     def test_bad_frames_are_ignored(self):
         for bad in (None, {}, frame(command(entity="switch.x")), frame(command(entity='light.a"b')),
@@ -166,6 +168,311 @@ class HaLightsTests(unittest.TestCase):
         with self.assertRaises(ConnectionError):
             feed._consume(Response())
         self.assertEqual(list(self.lights.queue), [4321])
+
+
+
+
+def context(*rows, boot="10000000000000000001", epoch="2", disabled=(), ready=True):
+    return {"schema_version": 1, "boot_id": 77, "gateway_boot": boot, "epoch": epoch, "ready": ready,
+            "disabled": list(disabled), "zones": [{"zone_id": z, "entity": e, "generation": g} for z, e, g in rows]}
+
+
+def modern(*commands, boot="10000000000000000001", epoch="2"):
+    return dict(frame(*commands), gateway_boot=boot, epoch=epoch)
+
+
+class ModernLightsTests(unittest.TestCase):
+    setUp = HaLightsTests.setUp
+
+    def announce(self, generation=1, zone=4321, entity="light.office_hue", **kwargs):
+        self.assertTrue(self.lights.accept_context(context((zone, entity, generation), **kwargs)))
+
+    def test_context_chunks_and_fresh_initial_observations(self):
+        self.announce(0)
+        self.announce(0, zone=4322, entity="light.other")
+        self.assertEqual(len(self.ha.calls), 0)  # context never calls a service
+        self.assertTrue(self.lights.aux_step(False))
+        self.assertTrue(self.lights.aux_step(False))
+        self.assertTrue(self.lights.aux_step(False))
+        self.assertTrue(self.lights.aux_step(False))
+        self.assertEqual([p[2]["kind"] for p in self.gateway.posts], ["observed", "observed"])
+        self.assertEqual({p[2]["generation"] for p in self.gateway.posts}, {0})
+        self.assertEqual(self.gateway.posts[0][2]["level_x100"], 5020)
+        self.assertFalse(self.lights.aux_step(False))
+        self.announce(0)
+        self.assertFalse(self.lights.aux_step(False))  # repeated context is not a poll
+        self.lights.stream_start()
+        self.announce(0)
+        self.assertTrue(self.lights.aux_step(False))
+
+    def test_new_generation_waits_for_command_and_post_fade_read(self):
+        self.announce(1)
+        self.assertFalse(self.lights.aux_step(False))
+        self.assertEqual(self.lights.accept(modern(command(level=5000, transition_ms=0))), 1)
+        self.lights.step()
+        self.assertTrue(self.lights.aux_step(False))  # applied, not observed
+        self.assertEqual(self.gateway.posts[0][2]["kind"], "applied")
+        self.clock += 2.49
+        self.assertFalse(self.lights.aux_step(False))
+        self.clock += .01
+        self.assertTrue(self.lights.aux_step(False))
+        self.assertTrue(self.lights.aux_step(False))
+        self.assertEqual(self.gateway.posts[1][2]["kind"], "observed")
+        self.assertFalse(self.lights.status()["zones"]["4321"]["mismatch"])  # 128/255 rounding
+        self.assertEqual(len(self.ha.calls), 1)
+
+    def test_mismatch_is_observed_without_rewriting(self):
+        self.announce(1)
+        self.lights.accept(modern(command(level=10000)))
+        self.lights.step(); self.lights.aux_step(False)
+        self.clock += 3
+        self.lights.aux_step(False); self.lights.aux_step(False)
+        self.assertTrue(self.lights.status()["zones"]["4321"]["mismatch"])
+        self.assertEqual(self.gateway.posts[-1][2]["level_x100"], 5020)
+        self.assertEqual(len(self.ha.calls), 1)
+
+    def test_disabled_or_unready_invalidates_delayed_work(self):
+        self.announce(1)
+        self.lights.accept(modern(command(delay_ms=5000)))
+        self.announce(1, disabled=[4321])
+        self.clock += 6
+        self.assertEqual(self.lights.queue, {})
+        self.assertEqual(self.lights.accept(modern(command())), 0)
+        self.assertFalse(self.lights.aux_step(False))
+        self.announce(1, ready=False)
+        self.assertEqual(self.lights.accept(modern(command())), 0)
+        self.announce(1)
+        self.assertEqual(self.lights.accept(modern(command())), 1)
+        self.lights.step()
+        self.assertEqual(len(self.ha.calls), 1)
+
+    def test_feedback_retry_does_not_repeat_light_service(self):
+        self.announce(1)
+        self.lights.accept(modern(command()))
+        self.lights.step()
+        self.gateway.code = 503
+        self.lights.aux_step(False)
+        self.gateway.code = 200
+        self.lights.aux_step(False)
+        self.assertEqual([p[2]["kind"] for p in self.gateway.posts], ["applied", "applied"])
+        self.assertEqual(len(self.ha.calls), 1)
+        self.assertTrue(self.lights.status()["zones"]["4321"]["reported"])
+
+    def test_truncated_service_response_does_not_kill_sender_or_retry(self):
+        original = self.ha.request
+        def truncated(method, path, body=None):
+            if method == "POST" and not self.ha.calls:
+                self.ha.calls.append((path, body))
+                raise http.client.IncompleteRead(b"x", 2)
+            return original(method, path, body)
+        self.ha.request = truncated
+        self.announce(1)
+        self.lights.accept(modern(command()))
+        self.lights.step()
+        self.assertEqual(self.lights.accept(modern(command())), 0)
+        self.announce(1, zone=4322, entity="light.other")
+        self.lights.accept(modern(command(zone=4322, entity="light.other")))
+        self.lights.step()
+        self.assertEqual(len(self.ha.calls), 2)
+        self.assertNotIn((4321, "applied"), self.lights.aux)
+
+    def test_newer_command_wins_during_inflight_success_or_failure(self):
+        for fail in (False, True):
+            with self.subTest(fail=fail):
+                self.setUp()
+                self.announce(1)
+                original = self.ha.request
+                def race(method, path, body=None):
+                    if method == "POST" and not self.ha.calls:
+                        self.ha.calls.append((path, body))
+                        self.announce(2)
+                        self.lights.accept(modern(command(level=0, generation=2)))
+                        if fail: raise http.client.IncompleteRead(b"", 1)
+                        return b"[]"
+                    return original(method, path, body)
+                self.ha.request = race
+                self.lights.accept(modern(command(level=10000)))
+                self.lights.step(); self.lights.step(); self.lights.aux_step(False)
+                self.assertEqual([p[0] for p in self.ha.calls], ["/services/light/turn_on", "/services/light/turn_off"])
+                self.assertEqual([p[2]["generation"] for p in self.gateway.posts], [2])
+                self.assertEqual(self.lights.accept(modern(command(generation=1))), 0)
+
+    def test_off_and_colour_are_preserved_before_pickup(self):
+        self.lights.levels[4321] = 10000
+        self.announce(1)
+        self.lights.accept(modern(command(level=0)))
+        self.announce(2)
+        self.lights.accept(modern(command(COLOR_CCT, generation=2, cct=3000)))
+        self.lights.step()
+        self.assertEqual(self.ha.calls[0][0], "/services/light/turn_off")
+        self.announce(3)
+        self.lights.accept(modern(command(level=2000, generation=3)))
+        self.lights.step()
+        self.assertEqual(self.ha.calls[-1][1]["color_temp_kelvin"], 3000)
+
+    def test_observation_does_not_block_sender(self):
+        entered, release = threading.Event(), threading.Event()
+        original = self.ha.request
+        def blocked(method, path, body=None):
+            if method == "GET" and path.endswith("light.observed"):
+                entered.set(); release.wait(2)
+            return original(method, path, body)
+        self.ha.request = blocked
+        self.announce(0, zone=4322, entity="light.observed")
+        reader = threading.Thread(target=lambda: self.lights.aux_step(False))
+        reader.start()
+        try:
+            self.assertTrue(entered.wait(1))
+            self.announce(1)
+            self.lights.accept(modern(command()))
+            self.lights.step()
+            self.assertEqual(len(self.ha.calls), 1)
+        finally:
+            release.set(); reader.join(2)
+        self.assertFalse(reader.is_alive())
+
+    def test_epoch_switch_does_not_repeat_a_service_or_read_early(self):
+        self.announce(1)
+        self.lights.accept(modern(command(transition_ms=2000)))
+        self.lights.step()
+        self.announce(1, epoch="3")
+        self.assertEqual(self.lights.accept(modern(command(), epoch="3")), 0)
+        self.clock += 3.99
+        self.assertFalse(self.lights.aux_step(False))
+        self.clock += .01
+        self.lights.aux_step(False); self.lights.aux_step(False)
+        self.assertEqual(len(self.ha.calls), 1)
+        self.assertEqual(self.gateway.posts[-1][2]["epoch"], "3")
+
+    def test_independent_timing_uses_two_calls_and_one_feedback(self):
+        self.announce(1)
+        cmd = command(HAS_LEVEL | COLOR_CCT, level=5000, cct=3000,
+                      level_delay_ms=0, level_transition_ms=1200, color_delay_ms=1000, color_transition_ms=300)
+        self.lights.accept(modern(cmd))
+        self.lights.step()
+        self.assertEqual(self.ha.calls[0][1]["transition"], 1.2)
+        self.assertFalse(self.lights.aux_step(False))
+        self.clock += 1
+        self.lights.step(); self.lights.aux_step(False)
+        self.assertEqual(self.ha.calls[1][1]["transition"], .3)
+        self.assertEqual(len(self.gateway.posts), 1)
+        self.assertEqual(self.gateway.posts[0][2]["kind"], "applied")
+        self.clock += 2.29
+        self.assertFalse(self.lights.aux_step(False))
+        self.clock += .01
+        self.assertTrue(self.lights.aux_step(False))
+
+    def test_protocol_feedback_failure_and_unavailable_read_are_isolated(self):
+        self.announce(1)
+        self.lights.accept(modern(command()))
+        self.lights.step()
+        original = self.gateway.request
+        def broken(*args, **kwargs):
+            self.gateway.request = original
+            raise http.client.IncompleteRead(b"x", 2)
+        self.gateway.request = broken
+        self.lights.aux_step(False); self.lights.aux_step(False)
+        self.assertEqual(len(self.ha.calls), 1)
+        self.ha.state = {"state": "unavailable", "attributes": {}}
+        self.clock += 3
+        for _ in range(3): self.lights.aux_step(False)
+        self.assertFalse(any(p[2].get("kind") == "observed" for p in self.gateway.posts))
+        self.assertIn("unavailable", self.lights.status()["last_error"])
+
+    def test_positive_generation_without_pending_command_can_be_observed(self):
+        c = context((4321, "light.office_hue", 5))
+        c["zones"][0]["pending"] = False
+        self.assertTrue(self.lights.accept_context(c))
+        self.lights.aux_step(False); self.lights.aux_step(False)
+        self.assertEqual(self.gateway.posts[-1][2]["generation"], 5)
+        self.assertEqual(self.gateway.posts[-1][2]["kind"], "observed")
+        self.assertEqual(self.ha.calls, [])
+
+    def test_disable_reenable_during_get_requeues_unsent_service(self):
+        self.announce(1)
+        original = self.ha.request
+        def interrupted(method, path, body=None):
+            if method == "GET":
+                self.ha.request = original
+                self.announce(1, disabled=[4321])
+                self.announce(1)
+                self.assertEqual(self.lights.accept(modern(command())), 1)
+            return original(method, path, body)
+        self.ha.request = interrupted
+        self.lights.accept(modern(command()))
+        self.lights.step()
+        self.assertEqual(self.ha.calls, [])
+        self.lights.step()
+        self.assertEqual(len(self.ha.calls), 1)
+
+    def test_stale_observation_cannot_return_after_disable_reenable(self):
+        self.announce(0)
+        original = self.ha.request
+        def interrupted(method, path, body=None):
+            if method == "GET":
+                self.ha.request = original
+                self.announce(0, disabled=[4321])
+                self.announce(0)
+            return original(method, path, body)
+        self.ha.request = interrupted
+        self.lights.aux_step(False)
+        self.assertEqual(self.gateway.posts, [])
+        self.lights.aux_step(False); self.lights.aux_step(False)
+        self.assertEqual(len(self.gateway.posts), 1)
+
+    def test_reconnect_to_legacy_gateway_uses_legacy_feedback(self):
+        self.announce(0)
+        self.lights.stream_start()
+        self.assertEqual(self.lights.accept(frame(command())), 1)
+        self.lights.step(); self.lights.aux_step(False)
+        self.assertEqual(self.gateway.posts[-1][0], "/api/zones/applied")
+
+    def test_feed_delivers_context_to_fallback_and_status(self):
+        feed = CcxFeed(None)
+        feed.ha_lights = self.lights
+        received = []
+        feed.fallback = type("Fallback", (), {"stream_start": lambda _: None, "accept_context": lambda _, c: received.append(c)})()
+        c = context((4321, "light.office_hue", 0), disabled=[1234])
+        lines = ["event: zone_context", "data: " + json.dumps(c), ""]
+        class Response:
+            def readline(_, limit): return (lines.pop(0) + "\n").encode() if lines else b""
+        with self.assertRaises(ConnectionError): feed._consume(Response())
+        self.assertEqual(received, [c])
+        self.assertIn("ha_lights", feed.read(0))
+        self.assertEqual(feed.read(0)["ha_lights"]["feedback_queued"], 1)
+
+    def test_workers_expose_liveness_and_recover_from_unexpected_error(self):
+        count = []
+        def step():
+            count.append(1)
+            if len(count) == 1: raise RuntimeError("worker fault")
+            return False
+        with self.assertLogs("ha_lights", "ERROR"):
+            self.lights.run_worker(step)
+        self.assertEqual(len(count), 2)
+        self.assertIn("worker fault", self.lights.status()["last_error"])
+        self.lights.start()
+        try:
+            self.assertTrue(self.lights.status()["worker_alive"])
+            self.assertTrue(self.lights.status()["feedback_worker_alive"])
+        finally:
+            self.lights.stop()
+        self.assertFalse(self.lights.status()["worker_alive"])
+
+    def test_colour_first_independent_timing_preserves_fades(self):
+        self.announce(1)
+        cmd = command(HAS_LEVEL | COLOR_CCT, level=5000, cct=3000,
+                      level_delay_ms=1000, level_transition_ms=300, color_delay_ms=0, color_transition_ms=2000)
+        self.lights.accept(modern(cmd))
+        self.lights.step()
+        self.assertEqual((self.ha.calls[0][1]["color_temp_kelvin"], self.ha.calls[0][1]["transition"]), (3000, 2))
+        self.clock += 1
+        self.lights.step(); self.lights.aux_step(False)
+        self.assertEqual(self.ha.calls[1][1]["transition"], .3)
+        self.clock += 2.99
+        self.assertFalse(self.lights.aux_step(False))
+        self.clock += .01
+        self.assertTrue(self.lights.aux_step(False))
 
 
 if __name__ == "__main__":

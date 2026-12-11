@@ -1,3 +1,8 @@
+## 0.34.0
+
+- Home Assistant light zones now retain the latest level and colour through command bursts. A disabled zone cancels queued app work, including N4 fallback writes, and its disabled state survives an app restart.
+- With compatible gateway firmware, light service acceptance and a settled Home Assistant state reading are reported separately. The CCX event status shows worker health, outstanding work and brightness mismatches. Older gateway firmware continues to use the existing acceptance report.
+
 ## 0.33.1
 
 - CCA packets: two sensors reporting at the same moment no longer split each other's event into several rows, and a sensor's later copies (it spreads them over about five seconds) stay in its row. A damaged copy joins the device its serial number names. A truncated frame is shown as damaged.

@@ -4,7 +4,7 @@ import threading
 import unittest
 
 import ha_lights
-from ha_lights import COLOR_CCT, COLOR_XY, HAS_LEVEL, HaLights, service_call
+from ha_lights import COLOR_CCT, COLOR_XY, HAS_LEVEL, HaLights, brightness_byte, observed_level, service_call
 from ccx_events import CcxFeed
 
 HUE = {"state": "on", "attributes": {"supported_color_modes": ["color_temp", "xy"], "brightness": 128,
@@ -41,6 +41,16 @@ class ServiceCallTests(unittest.TestCase):
         for level, service in ((5000, "turn_on"), (0, "turn_off")):
             got, data, _, _ = service_call(command(level=level, transition_ms=0), HUE, 5000)
             self.assertEqual((got, data["transition"]), (service, 0.5))
+
+    def test_every_sent_brightness_round_trips_through_an_observation(self):
+        for level in range(1, 10001):
+            _, data, _, _ = service_call(command(level=level), HUE, None)
+            observed = observed_level({"state": "on", "attributes": {"brightness": data["brightness"]}})
+            self.assertEqual(brightness_byte(observed), brightness_byte(level), level)
+            for neighbour in (data["brightness"] - 1, data["brightness"] + 1):
+                if 1 <= neighbour <= 255:
+                    observed = observed_level({"state": "on", "attributes": {"brightness": neighbour}})
+                    self.assertNotEqual(brightness_byte(observed), brightness_byte(level), level)
 
     def test_off_and_transition(self):
         service, data, level, _ = service_call(command(level=0, transition_ms=2000), HUE, 5000)
@@ -240,6 +250,32 @@ class ModernLightsTests(unittest.TestCase):
         self.lights.accept(modern(command(level=5000, generation=3)))
         self.lights.step()
         self.assertEqual((len(self.ha.calls), self.ha.calls[-1][1]["color_temp_kelvin"]), (2, 3000))
+
+    def test_observed_mismatch_uses_the_service_brightness_byte(self):
+        cases = [(0, None, False), (0, 1, True), (1, None, True), (1, 1, False),
+                 (10, None, True), (10, 1, False), (10, 2, True),
+                 (1000, 26, False), (1000, 25, True), (3000, 76, False), (3000, 77, True),
+                 (5000, 128, False), (5000, 127, True), (10000, 255, False), (10000, 254, True)]
+        for requested, brightness, mismatch in cases:
+            with self.subTest(requested=requested, brightness=brightness):
+                self.setUp()
+                self.announce(1)
+                self.lights.accept(modern(command(level=requested)))
+                self.lights.step(); self.lights.aux_step(False)
+                if requested:
+                    self.assertEqual(self.ha.calls[0][1]["brightness"], max(1, round(requested * 255 / 10000)))
+                else:
+                    self.assertTrue(self.ha.calls[0][0].endswith("turn_off"))
+                self.ha.state = (dict(HUE, state="off") if brightness is None else
+                                 dict(HUE, attributes=dict(HUE["attributes"], brightness=brightness)))
+                self.clock += 3
+                self.lights.aux_step(False); self.lights.aux_step(False)
+                observed = 0 if brightness is None else round(brightness * 10000 / 255)
+                row = self.lights.status()["zones"]["4321"]
+                self.assertEqual((row["level_x100"], row["observed_x100"], row["mismatch"]),
+                                 (requested, observed, mismatch))
+                self.assertEqual(self.gateway.posts[-1][2]["level_x100"], observed)
+                self.assertEqual(len(self.ha.calls), 1)
 
     def test_mismatch_is_observed_without_rewriting(self):
         self.announce(1)

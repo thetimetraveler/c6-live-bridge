@@ -58,6 +58,11 @@ def colour_data(command, attributes):
     return {}
 
 
+def brightness_byte(level):
+    """The HA brightness byte corresponding to a level, preserving off."""
+    return max(1, round(level * 255 / 10000)) if level > 0 else 0
+
+
 def service_call(command, state, last_level, pending=None):
     """Return (service, data, level_x100, pending_colour) for one zone command.
 
@@ -82,7 +87,7 @@ def service_call(command, state, last_level, pending=None):
         return None, None, 0, colour or pending
     data = {"entity_id": entity, "transition": transition}
     if command["flags"] & HAS_LEVEL:
-        data["brightness"] = max(1, round(level * 255 / 10000))
+        data["brightness"] = brightness_byte(level)
     data.update(colour or pending or {})
     if len(data) == 2:
         return None, None, level, None
@@ -417,7 +422,7 @@ class HaLights:
                     self.levels[zone] = level
                     row = self.results.setdefault(zone, {"entity": job["entity"], "generation": job["generation"]})
                     row["observed_x100"] = level
-                    row["mismatch"] = job["expected"] is not None and abs(level - job["expected"]) > 20
+                    row["mismatch"] = job["expected"] is not None and brightness_byte(level) != brightness_byte(job["expected"])
                     self.aux[(zone, "observed")] = dict(job, level=level, due=self.now(), tries=0)
                     self.cond.notify_all()
             else:

@@ -414,6 +414,7 @@ class HaLights:
                 if level is None: raise ValueError("Home Assistant state unavailable")
                 with self.cond:
                     if not self._aux_current(job): return True
+                    self.levels[zone] = level
                     row = self.results.setdefault(zone, {"entity": job["entity"], "generation": job["generation"]})
                     row["observed_x100"] = level
                     row["mismatch"] = job["expected"] is not None and abs(level - job["expected"]) > 20

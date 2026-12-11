@@ -221,6 +221,26 @@ class ModernLightsTests(unittest.TestCase):
         self.assertFalse(self.lights.status()["zones"]["4321"]["mismatch"])  # 128/255 rounding
         self.assertEqual(len(self.ha.calls), 1)
 
+    def test_observed_off_keeps_later_colour_dark_until_explicit_on(self):
+        self.announce(1)
+        self.lights.accept(modern(command(level=10000)))
+        self.lights.step(); self.lights.aux_step(False)
+        self.ha.state = dict(HUE, state="off")
+        self.clock += 3
+        self.lights.aux_step(False); self.lights.aux_step(False)
+        row = self.lights.status()["zones"]["4321"]
+        self.assertEqual((row["level_x100"], row["observed_x100"], row["mismatch"]), (10000, 0, True))
+        self.assertEqual((self.gateway.posts[-1][2]["kind"], self.gateway.posts[-1][2]["level_x100"]), ("observed", 0))
+        self.assertEqual(self.lights.levels[4321], 0)
+        self.announce(2)
+        self.lights.accept(modern(command(COLOR_CCT, generation=2, cct=3000)))
+        self.lights.step()
+        self.assertEqual(len(self.ha.calls), 1)  # no colour-only turn_on while off
+        self.announce(3)
+        self.lights.accept(modern(command(level=5000, generation=3)))
+        self.lights.step()
+        self.assertEqual((len(self.ha.calls), self.ha.calls[-1][1]["color_temp_kelvin"]), (2, 3000))
+
     def test_mismatch_is_observed_without_rewriting(self):
         self.announce(1)
         self.lights.accept(modern(command(level=10000)))
@@ -407,6 +427,7 @@ class ModernLightsTests(unittest.TestCase):
 
     def test_stale_observation_cannot_return_after_disable_reenable(self):
         self.announce(0)
+        self.lights.levels[4321] = 8000
         original = self.ha.request
         def interrupted(method, path, body=None):
             if method == "GET":
@@ -417,8 +438,10 @@ class ModernLightsTests(unittest.TestCase):
         self.ha.request = interrupted
         self.lights.aux_step(False)
         self.assertEqual(self.gateway.posts, [])
+        self.assertEqual(self.lights.levels[4321], 8000)
         self.lights.aux_step(False); self.lights.aux_step(False)
         self.assertEqual(len(self.gateway.posts), 1)
+        self.assertEqual(self.lights.levels[4321], 5020)
 
     def test_reconnect_to_legacy_gateway_uses_legacy_feedback(self):
         self.announce(0)

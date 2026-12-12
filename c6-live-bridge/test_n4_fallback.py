@@ -933,7 +933,7 @@ class FallbackOrderingTests(unittest.TestCase):
         self.fallback.write_once()
         self.assertNotIn("office", self.fallback.pending)
 
-    def test_reconnect_keeps_disabled_until_a_fresh_config_or_context(self):
+    def test_reconnect_keeps_disabled_until_an_explicit_update(self):
         self.panel.cache["config"] = ({"zones": [OFFICE, SITTING]}, 10)
         self.fallback.accept_context({"schema_version": 1, "disabled": [30861]})
         self.fallback.stream_start()
@@ -941,7 +941,192 @@ class FallbackOrderingTests(unittest.TestCase):
         self.assertTrue(self.fallback.zones[30861]["disabled"])
         self.panel.cache["config"] = ({"zones": [OFFICE, SITTING]}, 11)
         self.fallback.remember()
+        # The real gateway config omits disabled; omission is not an enable.
+        self.assertTrue(self.fallback.zones[30861]["disabled"])
+        self.panel.cache["config"] = ({"zones": [dict(OFFICE, disabled=False), SITTING]}, 12)
+        self.fallback.remember()
         self.assertFalse(self.fallback.zones[30861].get("disabled", False))
+
+    def test_late_get_cannot_override_a_duplicate_off_event(self):
+        self.ha.states[ENTITY[30861]] = state("on", brightness=255)
+        request = self.ha.request
+        def delayed(method, path, body=None):
+            captured = request(method, path, body)
+            if path.endswith(ENTITY[30861]):
+                self.ha.states[ENTITY[30861]] = state("off")
+                self.send_state("off")  # The already-written off is normally deduplicated.
+            return captured
+        self.ha.request = delayed
+        self.assertTrue(self.fallback.sync())
+        self.drain()
+        self.assertNotIn("office", [group for group, _ in self.sent])
+
+    def test_event_and_get_follow_their_actual_order(self):
+        self.send_state("off")
+        self.ha.states[ENTITY[30861]] = state("on", brightness=255)
+        self.assertTrue(self.fallback.sync(force=False))
+        self.assertTrue(self.fallback.pending["office"]["body"]["PowerOn"])
+        self.send_state("off")
+        self.assertFalse(self.fallback.pending["office"]["body"]["PowerOn"])
+        self.drain()
+        self.assertFalse(self.sent[-1][1]["PowerOn"])
+
+    def test_late_get_cannot_override_a_new_off_event(self):
+        self.send_state("on")
+        self.ha.states[ENTITY[30861]] = state("on", brightness=255)
+        request = self.ha.request
+        def delayed(method, path, body=None):
+            captured = request(method, path, body)
+            if path.endswith(ENTITY[30861]):
+                self.send_state("off")
+            return captured
+        self.ha.request = delayed
+        self.assertTrue(self.fallback.sync(force=False))
+        self.drain()
+        self.assertFalse(self.sent[-1][1]["PowerOn"])
+
+    def test_late_get_is_discarded_after_entity_remaps_away_and_back(self):
+        self.ha.states[ENTITY[30861]] = state("on", brightness=255)
+        request, lights = self.ha.request, list(self.ha.lights)
+        def delayed(method, path, body=None):
+            captured = request(method, path, body)
+            if path.endswith(ENTITY[30861]):
+                self.ha.lights = [dict(lights[0], entity_id="light.replacement"), lights[1]]
+                self.assertTrue(self.fallback._remap())
+                self.ha.lights = lights
+                self.assertTrue(self.fallback._remap())
+            return captured
+        self.ha.request = delayed
+        self.assertTrue(self.fallback.sync(force=False))
+        self.drain()
+        self.assertEqual(self.sent, [])
+
+    def test_late_get_is_discarded_after_disable_and_reenable(self):
+        self.ha.states[ENTITY[30861]] = state("on", brightness=255)
+        request = self.ha.request
+        def delayed(method, path, body=None):
+            captured = request(method, path, body)
+            if path.endswith(ENTITY[30861]):
+                self.fallback.accept_context({"schema_version": 1, "disabled": [30861]})
+                self.fallback.accept_context({"schema_version": 1, "disabled": []})
+            return captured
+        self.ha.request = delayed
+        self.assertTrue(self.fallback.sync(force=False))
+        self.drain()
+        self.assertEqual(self.sent, [])
+        self.assertTrue(self.fallback.need_sync)
+
+    def test_late_get_is_discarded_after_group_remap(self):
+        self.ha.states[ENTITY[30861]] = state("on", brightness=255)
+        request = self.ha.request
+        def delayed(method, path, body=None):
+            captured = request(method, path, body)
+            if path.endswith(ENTITY[30861]):
+                self.panel.cache["config"] = ({"zones": [dict(OFFICE, n4_group="new-office")]}, 10)
+                self.fallback.remember()
+            return captured
+        self.ha.request = delayed
+        self.assertTrue(self.fallback.sync(force=False))
+        self.drain()
+        self.assertEqual(self.sent, [])
+        self.assertTrue(self.fallback.need_sync)
+        self.ha.request = request
+        self.assertTrue(self.fallback.sync(force=False))
+        self.drain()
+        self.assertEqual([group for group, _ in self.sent], ["new-office"])
+
+    def test_gateway_ha_mapping_blocks_seed_even_after_restart(self):
+        self.panel.cache["config"] = ({"zones": [dict(OFFICE, n4_group="  ha:light.hue")]}, 10)
+        self.fallback.remember()
+        self.assertNotIn(30861, self.fallback.zones)
+        self.send_state("on")
+        self.assertNotIn("office", self.fallback.pending)
+        restarted = self.make()
+        self.assertNotIn(30861, restarted.zones)
+        restarted.evaluate()
+        self.assertTrue(restarted.sync())
+        while restarted.pending:
+            self.clock.t += 2
+            restarted.write_once()
+        self.assertNotIn("office", [group for group, _ in self.sent])
+        self.panel.cache["config"] = ({"zones": [dict(OFFICE, n4_group="new-office")]}, 11)
+        restarted.remember()
+        self.assertEqual(restarted.zones[30861]["n4_group"], "new-office")
+
+    def test_partial_config_changes_only_explicit_disable_values(self):
+        self.fallback.accept_context({"schema_version": 1, "disabled": [30861, 31467]})
+        self.fallback.stream_start()
+        self.panel.cache["config"] = ({"zones": [dict(OFFICE, disabled=False)]}, 10)
+        self.fallback.remember()
+        self.assertFalse(self.fallback.zones[30861].get("disabled", False))
+        self.assertTrue(self.fallback.zones[31467]["disabled"])
+        restarted = self.make()
+        self.assertTrue(restarted.zones[31467]["disabled"])
+        restarted.evaluate()
+        self.assertTrue(restarted.sync())
+        while restarted.pending:
+            self.clock.t += 2
+            restarted.write_once()
+        self.assertNotIn("sitting room", [group for group, _ in self.sent])
+        restarted.accept_context({"schema_version": 1, "disabled": []})
+        self.assertFalse(restarted.zones[31467].get("disabled", False))
+
+    def test_connected_discovery_fetches_only_the_new_light(self):
+        lights = list(self.ha.lights)
+        self.ha.lights = [lights[0]]
+        fallback = self.make()
+        fallback.events = SimpleNamespace(connected=True, error=None)
+        fallback.probe_due = float("inf")
+        fallback.tick()
+        while fallback.pending:
+            self.clock.t += 2
+            fallback.write_once()
+        self.sent.clear()
+        self.ha.calls.clear()
+        self.ha.lights = lights
+        self.ha.states[ENTITY[31467]] = state("on", brightness=255)
+        fallback.on_state(ENTITY[31467], self.ha.states[ENTITY[31467]])
+        self.clock.t = fallback.remap_due - 1
+        fallback.tick()
+        self.assertEqual(self.ha.calls, [])
+        self.clock.t += 1
+        fallback.tick()
+        self.assertEqual(self.ha.calls, ["/states/" + ENTITY[31467]])
+        while fallback.pending:
+            self.clock.t += 2
+            fallback.write_once()
+        self.assertEqual([group for group, _ in self.sent], ["sitting room"])
+        self.assertTrue(self.sent[0][1]["PowerOn"])
+
+    def test_discovered_light_is_retried_if_its_first_get_fails(self):
+        lights = list(self.ha.lights)
+        self.ha.lights = [lights[0]]
+        fallback = self.make()
+        fallback.events = SimpleNamespace(connected=True, error=None)
+        fallback.probe_due = float("inf")
+        fallback.tick()
+        while fallback.pending:
+            self.clock.t += 2
+            fallback.write_once()
+        self.sent.clear()
+        self.ha.lights = lights
+        self.ha.states[ENTITY[31467]] = state("on", brightness=255)
+        request = self.ha.request
+        def unavailable_once(method, path, body=None):
+            if path.endswith(ENTITY[31467]):
+                self.ha.request = request
+                raise OSError("temporary read failure")
+            return request(method, path, body)
+        self.ha.request = unavailable_once
+        self.clock.t = fallback.remap_due
+        fallback.tick()
+        self.assertTrue(fallback.need_sync)
+        self.clock.t += n4.POLL_S
+        fallback.tick()
+        while fallback.pending:
+            self.clock.t += 2
+            fallback.write_once()
+        self.assertEqual([group for group, _ in self.sent], ["sitting room"])
 
 
 if __name__ == "__main__":

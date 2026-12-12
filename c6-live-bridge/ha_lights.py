@@ -63,7 +63,7 @@ def brightness_byte(level):
     return max(1, round(level * 255 / 10000)) if level > 0 else 0
 
 
-def service_call(command, state, last_level, pending=None):
+def service_call(command, state, last_level, pending=None, *, turning_on=None):
     """Return (service, data, level_x100, pending_colour) for one zone command.
 
     ``service`` is None when nothing is sent: a colour change for a zone that
@@ -76,6 +76,10 @@ def service_call(command, state, last_level, pending=None):
     colour = colour_data(command, attributes)
     if command["flags"] & HAS_LEVEL:
         level = command["level_x100"]
+    elif turning_on:
+        # The level part of this same command is still fading up. HA can
+        # report the initial off until the first brightness update arrives.
+        level = turning_on
     elif state.get("state") == "off":
         level = 0
     elif state.get("state") == "on":
@@ -423,7 +427,8 @@ class HaLights:
             with self.cond:
                 if not self._current(zone, entry): return True
                 last, pending = self.levels.get(zone), self.pending.get(zone)
-            service, data, level, pending = service_call(command, state, last, pending)
+            turning_on = entry["expected"] if entry["sent_ok"] and self.now() < entry["settle"] else None
+            service, data, level, pending = service_call(command, state, last, pending, turning_on=turning_on)
             row.update(service=service, level_x100=level)
             with self.cond:
                 if not self._current(zone, entry): return True

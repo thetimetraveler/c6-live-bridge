@@ -345,6 +345,21 @@ class ModernLightsTests(unittest.TestCase):
         self.assertTrue(self.lights.status()["zones"]["4321"]["mismatch"])
         self.assertEqual(len(self.ha.calls), 1)
 
+    def test_colour_part_during_accepted_turn_on_survives_stale_off(self):
+        self.ha.state = dict(HUE, state="off")
+        self.announce(1)
+        self.lights.accept(modern(command(HAS_LEVEL | COLOR_CCT, level=7700, cct=3000,
+                                         level_delay_ms=0, level_transition_ms=500,
+                                         color_delay_ms=10, color_transition_ms=250)))
+        self.lights.step()
+        self.clock += .01
+        self.lights.step()
+        self.assertEqual(len(self.ha.calls), 2)
+        self.assertEqual(self.ha.calls[0][1]["brightness"], 196)
+        self.assertEqual(self.ha.calls[1][1]["color_temp_kelvin"], 3000)
+        self.assertNotIn("brightness", self.ha.calls[1][1])
+        self.assertFalse(self.lights.pending)
+
     def test_split_settling_starts_after_final_service_acceptance(self):
         self.announce(1)
         original = self.ha.request

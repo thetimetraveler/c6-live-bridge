@@ -160,6 +160,7 @@ class CcxFeed:
     def _stop(self, paused):
         with self.lifecycle_lock:
             self.stop_event.set()
+            if self.ha_lights: self.ha_lights.stream_end()
             if paused:
                 with self.lock:
                     self.state, self.error = "pausing", None
@@ -296,6 +297,7 @@ class CcxFeed:
         while not self.stop_event.is_set():
             raw = response.readline(MAX_LINE + 1)
             if not raw:
+                if self.ha_lights: self.ha_lights.stream_end()
                 raise ConnectionError("CCX stream ended")
             if len(raw) > MAX_LINE:
                 raise ValueError("CCX stream line too long")
@@ -371,6 +373,7 @@ class CcxFeed:
                     if self.cca: self.cca.stream_state("disconnected", str(exc))
                     LOG.warning("CCX stream unavailable: %s", exc)
             finally:
+                if self.ha_lights: self.ha_lights.stream_end()
                 with self.connection_lock:
                     self.connection = None
                     self.stream_socket = None

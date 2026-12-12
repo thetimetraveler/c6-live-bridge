@@ -75,10 +75,11 @@ class ServiceCallTests(unittest.TestCase):
 
     def test_colour_only_keeps_level_and_waits_while_off(self):
         service, data, level, pending = service_call(command(COLOR_XY, x=3127, y=3290), HUE, 4000)
-        self.assertEqual((service, level, pending), ("turn_on", 4000, None))
+        self.assertEqual((service, level, pending), ("turn_on", 5020, None))
         self.assertNotIn("brightness", data)
         # Zone is off: the bulb stays dark and the colour joins the next turn-on.
-        service, _, level, pending = service_call(command(COLOR_CCT, cct=3000), HUE, 0)
+        off = dict(HUE, state="off")
+        service, _, level, pending = service_call(command(COLOR_CCT, cct=3000), off, 10000)
         self.assertEqual((service, level, pending), (None, 0, {"color_temp_kelvin": 3000}))
         service, data, level, pending = service_call(command(level=2000), HUE, 0, pending)
         self.assertEqual((service, data["color_temp_kelvin"], level, pending), ("turn_on", 3000, 2000, None))
@@ -118,6 +119,7 @@ class HaLightsTests(unittest.TestCase):
         self.clock = 100.0
         self.ha, self.gateway = Ha(), Gateway()
         self.lights = HaLights(self.gateway, self.ha, now=lambda: self.clock)
+        self.addCleanup(setattr, ha_lights, "RETRY_S", ha_lights.RETRY_S)
         ha_lights.RETRY_S = 0
 
     def test_command_reaches_home_assistant_and_is_confirmed_once(self):
@@ -196,6 +198,356 @@ class ModernLightsTests(unittest.TestCase):
 
     def announce(self, generation=1, zone=4321, entity="light.office_hue", **kwargs):
         self.assertTrue(self.lights.accept_context(context((zone, entity, generation), **kwargs)))
+
+    def context_row(self, generation=1, **fields):
+        value = context((4321, "light.office_hue", generation))
+        value["zones"][0].update(fields)
+        return value
+
+    def test_standalone_colour_uses_fresh_power_and_deferred_colour(self):
+        self.lights.levels[4321] = 10000
+        self.ha.state = dict(HUE, state="off")
+        self.announce(1)
+        self.lights.accept(modern(command(COLOR_CCT, cct=3000)))
+        self.lights.step()
+        self.assertEqual(self.ha.calls, [])
+        self.announce(2)
+        self.lights.accept(modern(command(level=2500, generation=2)))
+        self.lights.step()
+        self.assertEqual(self.ha.calls[-1][1]["color_temp_kelvin"], 3000)
+        self.ha.state = HUE
+        self.lights.levels[4321] = 0
+        self.announce(3)
+        self.lights.accept(modern(command(COLOR_CCT, generation=3, cct=4000)))
+        self.lights.step()
+        path, data = self.ha.calls[-1]
+        self.assertEqual((path, data["color_temp_kelvin"]), ("/services/light/turn_on", 4000))
+        self.assertNotIn("brightness", data)
+
+    def test_colour_waits_for_valid_power_and_on_without_brightness_is_on(self):
+        self.ha.state = {"state": "unavailable"}
+        self.lights.levels[4321] = 10000
+        self.announce(1)
+        self.lights.accept(modern(command(COLOR_CCT, cct=3000)))
+        self.lights.step()
+        self.assertEqual(self.ha.calls, [])
+        self.ha.state = {"state": "on", "attributes": {"supported_color_modes": ["color_temp"]}}
+        self.lights.step()
+        self.assertEqual(self.ha.calls[-1][1]["color_temp_kelvin"], 3000)
+
+    def test_explicit_level_waits_for_valid_preflight(self):
+        self.ha.state = {"state": "unavailable"}
+        self.announce(1)
+        self.lights.accept(modern(command(level=8000)))
+        self.lights.step()
+        self.assertEqual(self.ha.calls, [])
+        self.ha.state = HUE
+        self.lights.step()
+        self.assertEqual(self.ha.calls[-1][1]["brightness"], 204)
+
+    def test_observation_context_validates_optional_fields(self):
+        for name, bad in (("expected_x100", -1), ("expected_x100", 10001), ("expected_x100", True),
+                          ("read_in_ms", -1), ("read_in_ms", 0x100000000), ("read_in_ms", False)):
+            with self.subTest(name=name, bad=bad):
+                self.assertFalse(self.lights.accept_context(self.context_row(pending=False, **{name: bad})))
+        self.assertTrue(self.lights.accept_context(self.context_row(pending=False, expected_x100=10000, read_in_ms=0xffffffff)))
+
+    def test_restart_restores_outstanding_observation_and_mismatch(self):
+        self.assertTrue(self.lights.accept_context(self.context_row(pending=False, expected_x100=10000, read_in_ms=5000)))
+        self.clock += 4.99
+        self.assertFalse(self.lights.aux_step(False))
+        self.clock += .01
+        self.assertTrue(self.lights.aux_step(False)); self.assertTrue(self.lights.aux_step(False))
+        self.assertTrue(self.lights.status()["zones"]["4321"]["mismatch"])
+        self.assertEqual(self.gateway.posts[-1][2]["level_x100"], 5020)
+        self.assertEqual(self.ha.calls, [])
+        self.assertFalse(self.lights.aux_step(False))
+
+    def test_restart_colour_observation_has_no_expected_brightness(self):
+        self.assertTrue(self.lights.accept_context(self.context_row(pending=False, read_in_ms=1000)))
+        self.clock += 1
+        self.assertTrue(self.lights.aux_step(False)); self.assertTrue(self.lights.aux_step(False))
+        self.assertFalse(self.lights.status()["zones"]["4321"]["mismatch"])
+
+    def test_refresh_and_epoch_change_keep_target_and_latest_deadline(self):
+        self.announce(1)
+        self.lights.accept(modern(command(level=10000, transition_ms=2000)))
+        self.lights.step(); self.lights.aux_step(False)
+        self.clock += 1
+        self.assertTrue(self.lights.accept_context(self.context_row(pending=False, expected_x100=10000, read_in_ms=6000)))
+        self.clock += 1
+        refresh = self.context_row(pending=False, expected_x100=10000, read_in_ms=500)
+        refresh["epoch"] = "3"
+        self.assertTrue(self.lights.accept_context(refresh))
+        self.clock = 106.99
+        self.assertFalse(self.lights.aux_step(False))
+        self.clock = 107
+        self.assertTrue(self.lights.aux_step(False)); self.assertTrue(self.lights.aux_step(False))
+        self.assertTrue(self.lights.status()["zones"]["4321"]["mismatch"])
+        self.assertEqual(self.gateway.posts[-1][2]["epoch"], "3")
+        self.assertEqual(len(self.ha.calls), 1)
+
+    def test_preflight_retries_until_success_without_blocking_another_zone(self):
+        ha_lights.RETRY_S = 1
+        original = self.ha.request
+        attempts = []
+        def flaky(method, path, body=None):
+            if method == "GET" and path.endswith("light.office_hue"):
+                attempts.append(self.clock)
+                if len(attempts) <= 6: raise OSError("temporarily unavailable")
+            return original(method, path, body)
+        self.ha.request = flaky
+        self.announce(1)
+        self.lights.accept(modern(command(level=8000)))
+        for expected_delay in (1, 2, 4, 8, 16, 30):
+            self.lights.step()
+            self.assertEqual(self.lights.queue[4321]["due"], self.clock + expected_delay)
+            if len(attempts) == 1:
+                self.announce(1, zone=4322, entity="light.other")
+                self.lights.accept(modern(command(zone=4322, entity="light.other")))
+                self.lights.step()
+                self.assertEqual(self.ha.calls[-1][1]["entity_id"], "light.other")
+            self.clock += expected_delay
+        self.lights.step()
+        self.assertEqual(len(attempts), 7)
+        self.assertEqual(self.ha.calls[-1][1]["entity_id"], "light.office_hue")
+        self.assertEqual(len(self.ha.calls), 2)
+
+    def test_read_and_feedback_retry_past_three_failures(self):
+        ha_lights.RETRY_S = 1
+        self.announce(1)
+        self.lights.accept(modern(command(level=10000)))
+        self.lights.step()
+        self.gateway.code = 503
+        self.ha.state = {"state": "unavailable"}
+        while sum(post[2]["kind"] == "applied" for post in self.gateway.posts) < 4:
+            if not self.lights.aux_step(False):
+                self.clock = min(job["due"] for job in self.lights.aux.values())
+        self.gateway.code = 200
+        while (4321, "applied") in self.lights.aux:
+            if not self.lights.aux_step(False):
+                self.clock = min(job["due"] for job in self.lights.aux.values())
+        for _ in range(5):
+            job = self.lights.aux[(4321, "read")]
+            self.clock = max(self.clock, job["due"])
+            self.assertTrue(self.lights.aux_step(False))
+        self.ha.state = HUE
+        self.clock = self.lights.aux[(4321, "read")]["due"]
+        self.assertTrue(self.lights.aux_step(False))
+        self.gateway.code = 503
+        for _ in range(4):
+            self.clock = self.lights.aux[(4321, "observed")]["due"]
+            self.assertTrue(self.lights.aux_step(False))
+        self.gateway.code = 200
+        self.clock = self.lights.aux[(4321, "observed")]["due"]
+        self.assertTrue(self.lights.aux_step(False))
+        self.assertEqual(self.gateway.posts[-1][2]["kind"], "observed")
+        self.assertTrue(self.lights.status()["zones"]["4321"]["mismatch"])
+        self.assertEqual(len(self.ha.calls), 1)
+
+    def test_split_settling_starts_after_final_service_acceptance(self):
+        self.announce(1)
+        original = self.ha.request
+        def slow(method, path, body=None):
+            if method == "POST":
+                self.clock += 1 if not self.ha.calls else 2
+            return original(method, path, body)
+        self.ha.request = slow
+        cmd = command(HAS_LEVEL | COLOR_CCT, level=10000, cct=3000,
+                      level_delay_ms=0, level_transition_ms=0,
+                      color_delay_ms=1000, color_transition_ms=5000)
+        self.lights.accept(modern(cmd))
+        self.lights.step(); self.lights.step(); self.lights.aux_step(False)
+        self.assertEqual(self.lights.aux[(4321, "read")]["due"], 110)
+        self.assertEqual(self.lights.aux[(4321, "read")]["expected"], 10000)
+        self.clock = 109.99
+        self.assertFalse(self.lights.aux_step(False))
+        self.clock = 110
+        self.assertTrue(self.lights.aux_step(False)); self.assertTrue(self.lights.aux_step(False))
+        self.assertTrue(self.lights.status()["zones"]["4321"]["mismatch"])
+
+    def test_replay_resumes_only_unsent_split_part_after_disconnect(self):
+        for reconnect_during_post in (False, True):
+            with self.subTest(reconnect_during_post=reconnect_during_post):
+                self.setUp()
+                self.announce(1)
+                cmd = command(HAS_LEVEL | COLOR_CCT, level=10000, cct=3000,
+                              level_delay_ms=0, level_transition_ms=1000,
+                              color_delay_ms=1000, color_transition_ms=300)
+                self.lights.accept(modern(cmd))
+                original = self.ha.request
+                def interrupt(method, path, body=None):
+                    result = original(method, path, body)
+                    if method == "POST" and len(self.ha.calls) == 1:
+                        self.lights.stream_end()
+                        if reconnect_during_post:
+                            self.lights.accept_context(self.context_row(pending=True))
+                            self.lights.accept(modern(cmd))
+                    return result
+                self.ha.request = interrupt
+                self.lights.step()
+                if not reconnect_during_post:
+                    self.assertTrue(self.lights.queue[4321]["suspended"])
+                    self.lights.accept_context(self.context_row(pending=True))
+                    self.lights.accept(modern(cmd))
+                self.assertFalse(self.lights.queue[4321]["suspended"])
+                self.clock += 1
+                self.lights.step()
+                self.assertEqual(len(self.ha.calls), 2)
+                self.assertIn("brightness", self.ha.calls[0][1])
+                self.assertNotIn("brightness", self.ha.calls[1][1])
+                self.assertEqual(self.lights.aux[(4321, "read")]["expected"], 10000)
+
+    def test_inflight_preflight_revalidates_on_replay(self):
+        self.announce(1)
+        original = self.ha.request
+        def interrupt(method, path, body=None):
+            if method == "GET":
+                self.ha.request = original
+                self.lights.stream_end()
+                self.lights.accept_context(self.context_row(pending=True))
+                self.lights.accept(modern(command()))
+            return original(method, path, body)
+        self.ha.request = interrupt
+        self.lights.accept(modern(command()))
+        self.lights.step()
+        self.assertEqual(self.ha.calls, [])
+        self.lights.step()
+        self.assertEqual(len(self.ha.calls), 1)
+
+    def test_feed_eof_pause_and_stop_suspend_until_replay(self):
+        for ending in ("eof", "pause", "stop"):
+            with self.subTest(ending=ending):
+                self.setUp()
+                feed = CcxFeed(None)
+                feed.ha_lights = self.lights
+                cmd = command(delay_ms=5000)
+                if ending == "eof":
+                    lines = ["event: zone_context", "data: " + json.dumps(self.context_row(pending=True)), "",
+                             "event: zone_commands", "data: " + json.dumps(modern(cmd)), ""]
+                    class Response:
+                        def readline(_, limit):
+                            return (lines.pop(0) + "\n").encode() if lines else b""
+                    with self.assertRaises(ConnectionError): feed._consume(Response())
+                else:
+                    self.lights.accept_context(self.context_row(pending=True))
+                    self.lights.accept(modern(cmd))
+                    getattr(feed, ending)()
+                self.assertTrue(self.lights.queue[4321]["suspended"])
+                self.clock += 6
+                self.lights.start()
+                try:
+                    threading.Event().wait(.03)
+                    self.assertEqual(self.ha.calls, [])
+                    disabled = self.context_row(pending=True)
+                    disabled["disabled"] = [4321]
+                    self.lights.accept_context(disabled)
+                    self.assertEqual(self.lights.accept(modern(cmd)), 0)
+                    threading.Event().wait(.03)
+                    self.assertEqual(self.ha.calls, [])
+                    self.assertNotIn(4321, self.lights.queue)
+                finally:
+                    self.lights.stop()
+
+    def test_reconnect_requires_a_command_replay_even_if_context_matches(self):
+        cmd = command(delay_ms=5000)
+        self.lights.accept_context(self.context_row(pending=True))
+        self.lights.accept(modern(cmd))
+        self.lights.stream_end()
+        self.clock += 6
+        self.assertEqual(self.lights.accept(modern(cmd)), 0)  # old context cannot authorize a replay
+        self.lights.accept_context(self.context_row(pending=True))
+        self.assertTrue(self.lights.queue[4321]["suspended"])
+        self.assertEqual(self.lights.accept(modern(cmd)), 1)
+        self.assertLessEqual(self.lights.queue[4321]["due"], self.clock)
+        self.lights.step()
+        self.assertEqual(len(self.ha.calls), 1)
+
+    def test_started_service_is_not_replayed_during_disconnect(self):
+        self.lights.accept_context(self.context_row(pending=True))
+        cmd = command(level=8000)
+        self.lights.accept(modern(cmd))
+        original = self.ha.request
+        def interrupt(method, path, body=None):
+            if method == "POST":
+                self.lights.stream_end()
+                self.assertEqual(self.lights.accept(modern(cmd)), 0)
+                self.lights.accept_context(self.context_row(pending=True))
+                self.assertEqual(self.lights.accept(modern(cmd)), 0)
+            return original(method, path, body)
+        self.ha.request = interrupt
+        self.lights.step()
+        self.assertEqual(len(self.ha.calls), 1)
+        self.assertNotIn(4321, self.lights.queue)
+        self.assertIn((4321, "read"), self.lights.aux)
+
+    def test_context_can_replace_an_inflight_unsent_preflight_with_a_read(self):
+        self.lights.accept_context(self.context_row(pending=True))
+        self.lights.accept(modern(command()))
+        original = self.ha.request
+        def interrupt(method, path, body=None):
+            if method == "GET":
+                self.ha.request = original
+                self.lights.stream_end()
+                self.lights.accept_context(self.context_row(pending=False, expected_x100=5000, read_in_ms=2000))
+            return original(method, path, body)
+        self.ha.request = interrupt
+        self.lights.step()
+        self.assertEqual(self.ha.calls, [])
+        self.assertFalse(self.lights.aux_step(False))
+        self.clock += 2
+        self.assertTrue(self.lights.aux_step(False)); self.assertTrue(self.lights.aux_step(False))
+        self.assertEqual(self.gateway.posts[-1][2]["kind"], "observed")
+
+    def test_accepted_context_cancels_an_unsent_preflight(self):
+        self.lights.accept_context(self.context_row(pending=True))
+        cmd = command()
+        self.lights.accept(modern(cmd))
+        original = self.ha.request
+        def interrupt(method, path, body=None):
+            if method == "GET":
+                self.ha.request = original
+                self.lights.accept_context(self.context_row(pending=False, read_in_ms=0))
+                self.assertEqual(self.lights.accept(modern(cmd)), 0)
+            return original(method, path, body)
+        self.ha.request = interrupt
+        self.lights.step()
+        self.assertEqual(self.ha.calls, [])
+        self.assertTrue(self.lights.aux_step(False)); self.assertTrue(self.lights.aux_step(False))
+        self.assertEqual(self.gateway.posts[-1][2]["kind"], "observed")
+
+    def test_legacy_feedback_replay_resumes_after_feed_loss(self):
+        self.lights.accept(frame(command()))
+        self.lights.step()
+        self.lights.stream_end()
+        self.assertFalse(self.lights.aux_step(False))
+        self.assertEqual(self.lights.accept(frame(command())), 0)
+        self.assertTrue(self.lights.aux_step(False))
+        self.assertEqual(self.gateway.posts[-1][0], "/api/zones/applied")
+        self.assertEqual(len(self.ha.calls), 1)
+
+    def test_inflight_feedback_failure_survives_a_stream_gap(self):
+        for reconnect_during_request in (False, True):
+            with self.subTest(reconnect_during_request=reconnect_during_request):
+                self.setUp()
+                self.announce(1)
+                self.lights.accept(modern(command()))
+                self.lights.step()
+                original = self.gateway.request
+                def interrupt(*args, **kwargs):
+                    self.gateway.request = original
+                    self.lights.stream_end()
+                    if reconnect_during_request:
+                        self.lights.accept_context(self.context_row(pending=True))
+                    raise OSError("feedback response lost")
+                self.gateway.request = interrupt
+                self.assertTrue(self.lights.aux_step(False))
+                if not reconnect_during_request:
+                    self.assertTrue(self.lights.aux[(4321, "applied")]["suspended"])
+                    self.lights.accept_context(self.context_row(pending=True))
+                self.assertTrue(self.lights.aux_step(False))
+                self.assertEqual(self.gateway.posts[-1][2]["kind"], "applied")
+                self.assertEqual(len(self.ha.calls), 1)
 
     def test_context_chunks_and_fresh_initial_observations(self):
         self.announce(0)
@@ -393,6 +745,7 @@ class ModernLightsTests(unittest.TestCase):
         self.lights.step()
         self.announce(1, epoch="3")
         self.assertEqual(self.lights.accept(modern(command(), epoch="3")), 0)
+        self.assertTrue(self.lights.aux_step(False))  # retry acceptance under the new epoch
         self.clock += 3.99
         self.assertFalse(self.lights.aux_step(False))
         self.clock += .01

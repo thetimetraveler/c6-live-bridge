@@ -1,3 +1,10 @@
+## 0.35.0
+
+- A colour change uses the light's current power state. If the light is off, it stays off until an explicit turn-on.
+- The app suspends queued light changes when the gateway stream stops. It checks the current command after reconnect and backs off on temporary read or feedback errors.
+- With the updated gateway, an app restart during a fade preserves the wait for a settled reading. The app reports the observed brightness and flags a mismatch without repeating the light command.
+- N4 fallback keeps newer light events ahead of older state reads, respects gateway mappings and disabled zones across restarts, and retries discovery of missing lights.
+
 ## 0.34.0
 
 - Home Assistant light zones now retain the latest level and colour through command bursts. A disabled zone cancels queued app work, including N4 fallback writes, and its disabled state survives an app restart.

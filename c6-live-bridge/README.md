@@ -33,9 +33,10 @@ A zone in the mapping whose group is `ha:light.<name>` has no Ketra lamp. Lutron
 
 - The gateway pushes the zone's latest command on the live feed (`event: zone_commands`). The add-on waits out the command's delay, then calls `light.turn_on` with brightness, `xy_color` or `color_temp_kelvin` and the fade as `transition`, or `light.turn_off` at level 0.
 - A light without a colour mode (a tunable-white bulb) gets the nearest white temperature for a colour, limited to the light's own range. A colour sent while the zone is off is kept and joins the next turn-on. Vibrancy is not used.
-- When Home Assistant accepts the call, the add-on posts `POST /api/zones/applied` to the gateway, which releases the lamp report to Lutron. A failed call is tried three times and then dropped without a report.
+- The current gateway receives service acceptance and observed brightness separately at `POST /api/zones/feedback`. The add-on reads the light on connection, on backend changes and after the fade plus a two-second settling interval. It reports the actual level and flags a brightness mismatch without repeating the command. A compatible gateway supplies the remaining wait and target if the app restarts during a fade. Older gateways use `POST /api/zones/applied` for service acceptance.
+- When the feed disconnects, unsent commands wait for the gateway to confirm they are still current. Temporary read and feedback errors retry with increasing waits up to 30 seconds. A light call that may already have reached Home Assistant is checked by reading state.
 - One zone drives one entity. For several bulbs, make a light group in Home Assistant and map the zone to the group.
-- The N4 fallback never drives these zones. A change made to the bulb from Home Assistant is not sent to Lutron.
+- N4 fallback skips these zones, including any older seed mapping for the same ID. Manual HA changes are visible at the next scheduled observation. The add-on does not continuously mirror them.
 - Needs gateway firmware with the `zone_commands` feed frame; older firmware ignores the mapping prefix and treats the group as an N4 group name.
 
 - `GET /api/status`, `/api/devices`
@@ -775,6 +776,9 @@ while the bridge is down. The app subscribes to `state_changed` on Home
 Assistant's websocket through the Supervisor, reconnects with backoff, and reads
 the mapped lights every 5 seconds while the websocket is down. On takeover and
 on every reconnect it brings every mapped zone to Lutron's current state.
+An event received during a state read takes precedence over that read. While
+enabled zones are unmatched, the app retries discovery every minute even when
+the websocket stays connected. It synchronises newly matched lights only.
 
 **Output.** One `PUT /Groups/{group}/State` per change, in the gateway's body shape:
 

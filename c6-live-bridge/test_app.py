@@ -1140,9 +1140,12 @@ class ShowCollectorTests(unittest.TestCase):
         with patch("app.time.monotonic",return_value=5000.0):self.sensors.publish_health(sample(1,0))
         with patch("app.time.monotonic",return_value=5061.0):self.sensors.publish_health(older)
         self.assertEqual([json.loads(m[1])["zigbee_restarts"] for m in self.mqtt.topics("ccx_bridge/health/state")],[1,None])
-        # A fresh app instance must also overwrite a prior retained reading with null.
+        # A fresh app instance announces the existing Zigbee diagnostic as unknown on an older gateway.
         fresh=app.ShowSensors(None,None,None);fresh.client=self.mqtt
+        self.mqtt.messages.clear()
         with patch("app.time.monotonic",return_value=5100.0):fresh.publish_health(older)
+        self.assertEqual([m[0] for m in self.mqtt.topics("/config")],
+                         ["homeassistant/sensor/ccx_bridge_health_zigbee/restarts/config"])
         self.assertIsNone(json.loads(self.mqtt.topics("ccx_bridge/health/state")[-1][1])["zigbee_restarts"])
 
     def test_diagnostic_labels_keep_mqtt_entity_identity(self):

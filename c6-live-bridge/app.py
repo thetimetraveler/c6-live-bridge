@@ -1848,8 +1848,9 @@ class ShowSensors:
         """Link and board health as sensors, so Home Assistant keeps their history.
 
         A sensor is announced the first time the gateway reports its value, so an older gateway
-        shows fewer sensors. A value that later goes missing is sent as null, which Home Assistant
-        shows as unknown. Values are sent at most once a minute.
+        shows fewer sensors. A Zigbee restart sensor is also announced when an older gateway
+        reports only the reset diagnostic. Missing values are sent as null. Values are sent at
+        most once a minute.
         """
         values = health_state(status)
         if not values:
@@ -1858,7 +1859,8 @@ class ShowSensors:
         announced = False
         for group, key, name, _, kind in HEALTH_SENSORS:
             ident = f"{group}_{key}"
-            if values[ident] is not None and ident not in known:
+            legacy_restart = ident == "zigbee_restarts" and health_value(status, "direct_routing.arming.node_resets", "count") is not None
+            if (values[ident] is not None or legacy_restart) and ident not in known:
                 self.client.publish(*self.health_discovery(group, key, name, kind), retain=True)
                 known.add(ident)
                 announced = True

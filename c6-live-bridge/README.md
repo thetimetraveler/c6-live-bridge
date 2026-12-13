@@ -419,8 +419,9 @@ the CCA node, the endpoint's Thread role, safety phase and faults, and the CCA
 node's restarts and radio presence. They are diagnostic sensors on the devices
 **CCX Bridge Gateway**, **CCX Bridge CCX endpoint**, **CCX Bridge CCX sniffer**,
 **CCX Bridge Zigbee node** and **CCX Bridge CCA node**. A sensor appears the
-first time the gateway reports its value. A reading the gateway stops reporting
-becomes unknown. The Zigbee node's **Restarts seen by the gateway** counts boot
+first time the gateway reports its value. The Zigbee restart sensor also appears
+when an older gateway reports its reset diagnostic. A reading the gateway stops
+reporting becomes unknown. The Zigbee node's **Restarts seen by the gateway** counts boot
 changes observed since the gateway started, including ordinary node restarts.
 Resets requested by the gateway are a separate diagnostic. Older gateways
 without `zigbee_link.restart_count` report it as unknown. The CCX sniffer's

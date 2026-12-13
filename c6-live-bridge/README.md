@@ -333,7 +333,7 @@ included: the endpoint stamps events with its own clock.
 **Components** (Health tab, formerly Diagnostics). Counters are grouped into five sections in the order a command
 travels: Thread & endpoint, Endpoint ↔ gateway link (UART), Gateway (network,
 configuration, memory, sockets, stacks, restart cause), Lighting output (N4
-delivery and WebSocket, direct Zigbee routing and output, Zigbee member link)
+delivery and WebSocket, direct Zigbee routing and output, optional Zigbee UART monitor)
 and Home Assistant. Every flagged value is listed at the top with its section,
 each section's header says how many values to check, and a section with
 something flagged opens itself unless you closed it. A missing physical hold is
@@ -419,8 +419,12 @@ the CCA node, the endpoint's Thread role, safety phase and faults, and the CCA
 node's restarts and radio presence. They are diagnostic sensors on the devices
 **CCX Bridge Gateway**, **CCX Bridge CCX endpoint**, **CCX Bridge CCX sniffer**,
 **CCX Bridge Zigbee node** and **CCX Bridge CCA node**. A sensor appears the
-first time the gateway reports its value. Counters restart from zero when their
-board restarts, and a reading the gateway stops reporting becomes unknown.
+first time the gateway reports its value. A reading the gateway stops reporting
+becomes unknown. The Zigbee node's **Restarts seen by the gateway** counts boot
+changes observed since the gateway started, including ordinary node restarts.
+Resets requested by the gateway are a separate diagnostic. Older gateways
+without `zigbee_link.restart_count` report it as unknown. The CCX sniffer's
+**UART frames received** counts frames on its link to the gateway.
 Health values are sent at most once a minute to `ccx_bridge/health/state`.
 
 Turn this off with `show_sensors: false`. The app reads broker settings from
@@ -487,11 +491,12 @@ While output is held:
 
 An unrecognised `output_backend` is shown as unknown and never as healthy.
 
-**Zigbee member link.** A gateway built with the read-only UART2 link to a
-separate Zigbee member C6 reports `zigbee_uart`. When `enabled` is `true`, the
-Overview adds a **Zigbee member** tile (**Responding** when the link is
-`online` and `bidirectional`) and Health adds **Zigbee member link
-(reported)** with the request, response, timeout and error counters and the
+**Optional Zigbee UART monitor.** A gateway built with the optional read-only
+UART2 monitor for a separate Zigbee member C6 reports `zigbee_uart`. Direct
+Zigbee output can be active while the monitor is disabled. When `enabled`
+is `true`, the Overview adds an **Optional Zigbee UART monitor** tile
+(**Responding** when the link is `online` and `bidirectional`) and Health adds
+the monitor's request, response, timeout and error counters and the
 member's claims: device, board, base MAC, IEEE address, build digest, boot ID,
 role, state and radio. These are unauthenticated serial claims; the gateway
 reports `identity_authenticated` and `rf_membership_verified` as `false`, and
@@ -509,7 +514,7 @@ diagnostic sensors:
 | Sensor | States |
 |---|---|
 | Lighting output | `n4`, `n4_fallback`, `direct_zigbee_held`, `direct_zigbee` |
-| Zigbee member link | `online`, `offline`, `not_enabled`, `unknown` (gateway does not report the link) |
+| Optional Zigbee UART monitor | `online`, `offline`, `not_enabled`, `unknown` (gateway does not report the link) |
 
 Their attributes hold admission, its reason, the direct Zigbee readiness flags
 and a subset of the member's claims and counters (no addresses). Each zone's

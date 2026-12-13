@@ -1,3 +1,8 @@
+## 0.35.1
+
+- The Zigbee node restart sensor now counts all restarts observed by the gateway. Gateway-requested resets remain a separate diagnostic, and an older gateway that does not report observed restarts shows the sensor as unknown.
+- The optional Zigbee UART monitor and the listener's UART frame count are labelled explicitly. Existing Home Assistant entity identities stay the same.
+
 ## 0.35.0
 
 - A colour change uses the light's current power state. If the light is off, it stays off until an explicit turn-on.

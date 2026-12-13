@@ -308,15 +308,16 @@ if(haFor({zone_id:1379,name:'Kitchen'})?.by!=='zone') throw Error('lights should
   if(view('hero').className.includes('good')||!text(view('summary')).includes('Unknown'))throw Error('an unrecognised backend must not look healthy');
   health(status);
   if(view('label-n4').textContent!=='Ketra hub'||text(boards()).includes('Direct Zigbee output (reported)')||!text(view('summary')).includes('Ketra hub (N4)'))throw Error('gateways without output_backend write to N4');
-  if(text(view('summary')).includes('Zigbee node link'))throw Error('no Zigbee member tile without a reported link');
+  if(text(view('summary')).includes('Optional Zigbee UART monitor'))throw Error('no monitor tile without a reported link');
   health({...status,zigbee_uart:{enabled:true,online:false,bidirectional:false,timeouts:3}});
-  if(!heroText().includes('Zigbee member link not responding')||!text(view('summary')).includes('Not responding'))throw Error('a silent Zigbee member must be reported');
+  if(!heroText().includes('Optional Zigbee UART monitor not responding')||!text(view('summary')).includes('Not responding'))throw Error('a silent UART monitor must be reported');
   health({...status,zigbee_uart:{enabled:true,online:true,bidirectional:true,role:'end_device',state:'disarmed',radio:'off',identity_authenticated:false,rf_membership_verified:false,build_elf_sha256:'a'.repeat(64)}});
-  const member=view('summary').children.find(c=>text(c).includes('Zigbee node link'));
-  if(!member?.className.includes('good')||!text(member).includes('Wired link to the node only'))throw Error('a responding member is a serial link, not RF membership');
+  const member=view('summary').children.find(c=>text(c).includes('Optional Zigbee UART monitor'));
+  if(!member?.className.includes('good')||!text(member).includes('Read-only link to the node'))throw Error('a responding monitor reports the serial link');
   if(!text(boards()).includes('RF membership verified')||!text(boards()).includes('Role (claimed)')||!text(boards()).includes('aaaaaaaaaaaa…'))throw Error('member claims must be labelled as claims');
-  health({...status,zigbee_uart:{enabled:false}});
-  if(text(view('summary')).includes('Zigbee node link')||!text(boards()).includes('Not enabled'))throw Error('a disabled member link has no tile');
+  health({...status,output_backend:'direct_zigbee',direct_zigbee:{output_admitted:true},zigbee_uart:{enabled:false}});
+  if(text(view('summary')).includes('Optional Zigbee UART monitor')||!text(view('summary')).includes('Direct Zigbee')||
+     !text(boards()).includes('Optional Zigbee UART monitor')||!text(boards()).includes('Not enabled'))throw Error('a disabled monitor is separate from direct Zigbee output');
   // Activity: a held command stays held, without a "no progress" timeout.
   const heldGroups=groupEvents([typed(1,'requested',7,{requested:5000}),typed(2,'ketra-held',7,{requested:5000})]);
   health({...direct,gateway_uptime_ms:10_000_000});
@@ -370,6 +371,11 @@ if(haFor({zone_id:1379,name:'Kitchen'})?.by!=='zone') throw Error('lights should
   health(running);renderZigbeeNode(running);
   if(!view('zigbee-node-pill').className.includes('good')||(view('headline').textContent+view('headline-detail').textContent).includes('enrolled'))
     throw Error('a running node is healthy');
+  const counts={...running,zigbee_link:{restart_count:2},direct_routing:{...running.direct_routing,arming:{...running.direct_routing.arming,node_resets:1}}};
+  const readings=Object.fromEntries(zigbeeVitals(counts,outputBackend(counts),false).map(([name,value])=>[name,value]));
+  if(readings['Restarts observed']!=='2'||readings['Restarts by the gateway']!=='1')throw Error('observed restarts and gateway-requested resets are separate');
+  const oldReadings=Object.fromEntries(zigbeeVitals(running,outputBackend(running),false).map(([name,value])=>[name,value]));
+  if(oldReadings['Restarts observed']!=='—')throw Error('older gateways do not invent an observed restart count');
   health(status);
   // Lab inventory import maps zone names to the mapping's zone IDs.
   const lab={schema:'ketra-lab-inventory-v1',captured_at:1,source_sha256:'0'.repeat(64),zones:{

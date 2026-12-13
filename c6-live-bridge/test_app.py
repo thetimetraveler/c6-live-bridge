@@ -1024,6 +1024,7 @@ class ShowCollectorTests(unittest.TestCase):
         "endpoint_safety":{"present":True,"phase":"attached","faults":0,"router_count":18},
         "passive_touchbar":{"online":True,"bad_crc":0,"sidecar_health":{"reset_reason":14,"uptime_ms":5404532}},
         "direct_routing":{"resolved":7,"arming":{"node_resets":2}},
+        "zigbee_link":{"restart_count":2},
         "cca":{"enabled":True,"ready":True,"online":True,"status_age_ms":120,"boot_id":77,"uptime_ms":None,
                "reset_reason":None,"heap_min":None,"reads_ok":900,"reads_failed":4,"restarts":1,"radio_present":True}}
 
@@ -1037,6 +1038,7 @@ class ShowCollectorTests(unittest.TestCase):
         self.assertEqual(app.health_value(s,"passive_touchbar.online","online"),"online")
         self.assertEqual(app.health_value(s,"endpoint_safety.phase","text"),"attached")
         self.assertEqual(app.health_value(s,"direct_routing.arming.node_resets","count"),2)
+        self.assertEqual(app.health_value(s,"zigbee_link.restart_count","count"),2)
         # The role is the last HELLO's: it is not a reading while the endpoint is offline.
         self.assertIsNone(app.health_value(dict(s,endpoint_online=False),"thread_role","role"))
         # A block marked absent holds zeros, not readings.
@@ -1066,7 +1068,8 @@ class ShowCollectorTests(unittest.TestCase):
     def test_health_sensors_announce_reported_values_and_publish_once_a_minute(self):
         health=lambda:[c for c in self.mqtt.topics("/config") if "/ccx_bridge_health_" in c[0]]
         self.collect();self.sensors.step()
-        self.assertEqual((health(),self.mqtt.topics("ccx_bridge/health/state")),([],[]))  # a gateway that reports none of it
+        self.assertEqual(health(),[])  # a gateway that reports none of it announces no sensors
+        self.assertIsNone(json.loads(self.mqtt.topics("ccx_bridge/health/state")[-1][1])["zigbee_restarts"])
         self.STATUS_EXTRA=self.HEALTH_STATUS
         with patch("app.time.monotonic",return_value=5000.0):
             self.collect();self.collect();self.mqtt.messages.clear();self.sensors.step()
@@ -1113,6 +1116,58 @@ class ShowCollectorTests(unittest.TestCase):
             self.collect();self.collect();self.mqtt.messages.clear();self.sensors.step()
         self.assertEqual(sorted(c[0].rsplit("/",2)[1] for c in health()),["reset_reason","uptime"])
         self.assertEqual(json.loads(self.mqtt.topics("ccx_bridge/health/state")[-1][1])["zigbee_reset_reason"],"software")
+
+    def test_zigbee_observed_restarts_are_separate_from_gateway_resets(self):
+        def sample(observed, requested):
+            return {"zigbee_link":{"restart_count":observed},
+                    "direct_routing":{"arming":{"node_resets":requested}}}
+        # Ordinary B2 reboot, gateway-requested B2 reset, then gateway restart.
+        for status, expected in ((sample(0,0),(0,0)),(sample(1,0),(1,0)),
+                                 (sample(2,1),(2,1)),(sample(0,0),(0,0))):
+            with self.subTest(status=status):
+                observed=app.health_state(status)["zigbee_restarts"]
+                requested=app.gateway_state(status)["attributes"]["zigbee_node"]["node_resets"]
+                self.assertEqual((observed,requested),expected)
+
+        older={"direct_routing":{"arming":{"node_resets":7}}}
+        for status in (older,dict(older,zigbee_link={}),
+                       *(dict(older,zigbee_link={"restart_count":bad}) for bad in (None,True,-1,"7"))):
+            self.assertIsNone(app.health_state(status)["zigbee_restarts"])
+            self.assertEqual(app.gateway_state(status)["attributes"]["zigbee_node"]["node_resets"],7)
+
+        # A previously discovered sensor becomes unknown when the field disappears.
+        self.sensors.client=self.mqtt
+        with patch("app.time.monotonic",return_value=5000.0):self.sensors.publish_health(sample(1,0))
+        with patch("app.time.monotonic",return_value=5061.0):self.sensors.publish_health(older)
+        self.assertEqual([json.loads(m[1])["zigbee_restarts"] for m in self.mqtt.topics("ccx_bridge/health/state")],[1,None])
+        # A fresh app instance must also overwrite a prior retained reading with null.
+        fresh=app.ShowSensors(None,None,None);fresh.client=self.mqtt
+        with patch("app.time.monotonic",return_value=5100.0):fresh.publish_health(older)
+        self.assertIsNone(json.loads(self.mqtt.topics("ccx_bridge/health/state")[-1][1])["zigbee_restarts"])
+
+    def test_diagnostic_labels_keep_mqtt_entity_identity(self):
+        configs={topic:json.loads(payload) for topic,payload in self.sensors.gateway_discovery()}
+        monitor=configs["homeassistant/sensor/ccx_bridge_gateway/zigbee_member_link/config"]
+        self.assertEqual((monitor["name"],monitor["unique_id"],monitor["state_topic"],monitor["value_template"]),
+                         ("Optional Zigbee UART monitor","ccx_bridge_gateway_zigbee_member_link",
+                          "ccx_bridge/gateway/state","{{ value_json.zigbee_member_link }}"))
+        self.assertEqual(monitor["device"]["identifiers"],["ccx_bridge_gateway"])
+        for group,key,name,path,kind in app.HEALTH_SENSORS:
+            if (group,key) not in (("zigbee","restarts"),("sniffer","frames")):
+                continue
+            topic,payload=self.sensors.health_discovery(group,key,name,kind)
+            config=json.loads(payload)
+            self.assertEqual(topic,f"homeassistant/sensor/ccx_bridge_health_{group}/{key}/config")
+            self.assertEqual((config["unique_id"],config["state_topic"],config["value_template"]),
+                             (f"ccx_bridge_health_{group}_{key}","ccx_bridge/health/state",f"{{{{ value_json.{group}_{key} }}}}"))
+            self.assertEqual((config["device"]["identifiers"],config["device"]["via_device"]),
+                             ([f"ccx_bridge_{group}"],"ccx_bridge_gateway"))
+            self.assertEqual(config["state_class"],"total_increasing")
+            self.assertNotIn("object_id",config);self.assertNotIn("suggested_object_id",config)
+            if group=="sniffer":
+                self.assertEqual((name,path),("UART frames received","passive_touchbar.wire_frames"))
+        self.assertNotIn("object_id",monitor);self.assertNotIn("suggested_object_id",monitor)
+        self.assertEqual(app.health_state({"passive_touchbar":{"wire_frames":50,"b1_frames":20}})["sniffer_frames"],50)
 
     def test_gateway_timezone_overrides_home_assistant_for_show_targets(self):
         self.collect();self.collect();self.sensors.step()

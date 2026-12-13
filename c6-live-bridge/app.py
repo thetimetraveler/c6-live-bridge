@@ -1575,7 +1575,7 @@ SHOW_SENSORS = (
 GATEWAY_SENSORS = (
     # key, name, icon
     ("lighting_output", "Lighting output", "mdi:lightbulb-on-outline"),
-    ("zigbee_member_link", "Zigbee member link", "mdi:zigbee"),
+    ("zigbee_member_link", "Optional Zigbee UART monitor", "mdi:zigbee"),
 )
 # Read-only UART claims worth seeing in Home Assistant; none is identity or RF evidence.
 ZIGBEE_LINK_ATTRIBUTES = ("state", "radio", "role", "role_verified_claim", "boot_id", "build_elf_sha256",
@@ -1638,7 +1638,7 @@ HEALTH_SENSORS = (
     ("sniffer", "uptime", "Uptime", "passive_touchbar.sidecar_health.uptime_ms", "uptime"),
     ("sniffer", "reset_reason", "Last reset", "passive_touchbar.sidecar_health.reset_reason", "reset"),
     ("sniffer", "heap_min", "Lowest free heap", "passive_touchbar.sidecar_health.heap_min", "bytes"),
-    ("sniffer", "frames", "Frames received", "passive_touchbar.wire_frames", "count"),
+    ("sniffer", "frames", "UART frames received", "passive_touchbar.wire_frames", "count"),
     ("sniffer", "crc_errors", "Link CRC errors at the gateway", "passive_touchbar.bad_crc", "count"),
     ("sniffer", "stream_errors", "Link stream errors at the gateway", "passive_touchbar.stream_errors", "count"),
     ("sniffer", "rejected_hellos", "HELLOs rejected", "passive_touchbar.hello_rejected", "count"),
@@ -1648,7 +1648,7 @@ HEALTH_SENSORS = (
     ("zigbee", "uptime", "Uptime", "zigbee_node_health.uptime_ms", "uptime"),
     ("zigbee", "reset_reason", "Last reset", "zigbee_node_health.reset_reason", "reset"),
     ("zigbee", "heap_min", "Lowest free heap", "zigbee_node_health.heap_min", "bytes"),
-    ("zigbee", "restarts", "Restarts seen by the gateway", "direct_routing.arming.node_resets", "count"),
+    ("zigbee", "restarts", "Restarts seen by the gateway", "zigbee_link.restart_count", "count"),
     ("zigbee", "link_crc_errors", "Link CRC errors at the gateway", "direct_zigbee.crc_errors", "count"),
     ("zigbee", "protocol_errors", "Protocol errors", "zigbee_node_health.protocol_errors", "count"),
     ("zigbee", "lamps_resolved", "Lamps resolved", "direct_routing.resolved", "gauge"),
@@ -1863,7 +1863,9 @@ class ShowSensors:
                 known.add(ident)
                 announced = True
         payload = json.dumps(values, separators=(",", ":"), sort_keys=True)
-        if not known or self.published.get("health") == payload:
+        # Clear a retained health value after an app restart even if this gateway
+        # reports none of the health fields (for example, older firmware).
+        if self.published.get("health") == payload:
             return
         if announced or time.monotonic() >= self.health_due:
             self.client.publish(self.HEALTH_TOPIC, payload, retain=True)
